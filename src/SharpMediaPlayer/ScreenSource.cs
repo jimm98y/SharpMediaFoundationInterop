@@ -1,10 +1,6 @@
 ﻿using SharpMediaFoundationInterop.Input;
-using System.Buffers;
+using SharpMediaFoundationInterop.Utils;
 using System.Windows.Media;
-
-// Together with the app.manifest where we disable dpiAware for the WPF application,
-//  this is necessary for the SetProcessDpiAwarenessContext API to work. This API must be called before DuplicateOutput1...
-[assembly: DisableDpiAwareness]
 
 namespace SharpMediaFoundationInterop.WPF
 {
@@ -27,11 +23,11 @@ namespace SharpMediaFoundationInterop.WPF
         {
             // the frame top-down, as the bitmap it is shown in is, straight into the array handed out; and when the screen
             // was captured, in 100 ns units
-            var frame = ArrayPool<byte>.Shared.Rent((int)_device.OutputSize);
+            var frame = FramePool.Shared.Rent((int)_device.OutputSize);
             if (_device.ReadSample(frame, out timestamp))
                 return frame;
 
-            ArrayPool<byte>.Shared.Return(frame);
+            FramePool.Shared.Return(frame);
             return Empty; // the screen has not changed
         }
 
@@ -57,8 +53,16 @@ namespace SharpMediaFoundationInterop.WPF
 
         public void ReturnVideoSample(byte[] decoded)
         {
-            ArrayPool<byte>.Shared.Return(decoded);
+            FramePool.Shared.Return(decoded);
         }
+
+        // the screen's frames as captured, on the CPU; nothing to let go of out of sight
+        public bool TrySetOutputFormat(PixelFormat format) => false;
+        public bool TryUseDirect3D(Direct3DDevice device) => false;
+        public bool IsStill => false;
+        public void SetSuspended(bool suspended) { }
+        public object GetVideoFrame(out long timestamp) => GetVideoSample(out timestamp);
+        public void ReturnVideoFrame(object frame) => ReturnVideoSample((byte[])frame);
 
         protected virtual void Dispose(bool disposing)
         {

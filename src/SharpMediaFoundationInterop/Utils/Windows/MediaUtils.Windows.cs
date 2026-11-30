@@ -11,20 +11,20 @@ namespace SharpMediaFoundationInterop.Utils
     public static partial class MediaUtils
     {
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static void Check(HRESULT result)
+        internal static void Check(HRESULT result)
         {
             if (result.Failed)
                 Marshal.ThrowExceptionForHR(result.Value);
         }
 
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static IMFSample CreateSample(byte[] data, long sampleDuration, long timestamp)
+        internal static IMFSample CreateSample(byte[] data, long sampleDuration, long timestamp)
         {
             return CreateSample(ReadOnlySpan<byte>.Empty, data, sampleDuration, timestamp);
         }
 
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static IMFSample CreateSample(ReadOnlySpan<byte> data, long sampleDuration, long timestamp)
+        internal static IMFSample CreateSample(ReadOnlySpan<byte> data, long sampleDuration, long timestamp)
         {
             return CreateSample(ReadOnlySpan<byte>.Empty, data, sampleDuration, timestamp);
         }
@@ -34,7 +34,7 @@ namespace SharpMediaFoundationInterop.Utils
         /// a start code goes in front of a NAL unit without the two being put together in an array first.
         /// </summary>
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static unsafe IMFSample CreateSample(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> data, long sampleDuration, long timestamp)
+        internal static unsafe IMFSample CreateSample(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> data, long sampleDuration, long timestamp)
         {
             uint length = (uint)(prefix.Length + data.Length);
             Check(PInvoke.MFCreateMemoryBuffer(length, out IMFMediaBuffer buffer));
@@ -54,8 +54,18 @@ namespace SharpMediaFoundationInterop.Utils
                 buffer.Unlock();
             }
 
-            Check(PInvoke.MFCreateSample(out IMFSample sample));
-            sample.AddBuffer(buffer);
+            IMFSample sample;
+            try
+            {
+                Check(PInvoke.MFCreateSample(out sample));
+                sample.AddBuffer(buffer);
+            }
+            finally
+            {
+                // the sample holds the buffer: ours let go of now, not when the GC gets to it - of a frame of video, megabytes
+                // of native memory each, which nothing else tells the GC of
+                Marshal.ReleaseComObject(buffer);
+            }
             if (sampleDuration > 0) // not known where the frame rate is not
                 sample.SetSampleDuration(sampleDuration);
             sample.SetSampleTime(timestamp); // timestamp is required
@@ -64,7 +74,7 @@ namespace SharpMediaFoundationInterop.Utils
         }
 
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static MFT_OUTPUT_DATA_BUFFER[] CreateOutputDataBuffer(uint size = 0)
+        internal static MFT_OUTPUT_DATA_BUFFER[] CreateOutputDataBuffer(uint size = 0)
         {
             MFT_OUTPUT_DATA_BUFFER[] result = new MFT_OUTPUT_DATA_BUFFER[1];
 
@@ -87,8 +97,39 @@ namespace SharpMediaFoundationInterop.Utils
             return result;
         }
 
+        /// <summary>
+        /// The bytes of a buffer into the caller's array, grown to hold them: of a frame of padded rows - a decoder's of
+        /// an odd width - what the buffer locks is more than it says its length is.
+        /// </summary>
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static unsafe bool CopyBuffer(IMFMediaBuffer buffer, byte[] sampleBytes, out uint sampleSize)
+        internal static unsafe bool CopyBuffer(IMFMediaBuffer buffer, ref byte[] sampleBytes, out uint sampleSize)
+        {
+            bool ret = false;
+            try
+            {
+                uint maxLength = default;
+                uint currentLength = default;
+                byte* data = default;
+                buffer.Lock(&data, &maxLength, &currentLength);
+                sampleSize = currentLength;
+                if (sampleBytes != null)
+                {
+                    if (sampleBytes.Length < currentLength)
+                        sampleBytes = new byte[currentLength];
+                    Marshal.Copy((nint)data, sampleBytes, 0, (int)currentLength);
+                }
+                ret = true;
+            }
+            finally
+            {
+                buffer.SetCurrentLength(0);
+                buffer.Unlock();
+            }
+            return ret;
+        }
+
+        [SupportedOSPlatform("windows10.0.17763.0")]
+        internal static unsafe bool CopyBuffer(IMFMediaBuffer buffer, byte[] sampleBytes, out uint sampleSize)
         {
             bool ret = false;
             try
@@ -114,7 +155,7 @@ namespace SharpMediaFoundationInterop.Utils
         }
 
         [SupportedOSPlatform("windows10.0.17763.0")]
-        public static long CalculateSampleDuration(uint fpsNom, uint fpsDenom)
+        internal static long CalculateSampleDuration(uint fpsNom, uint fpsDenom)
         {
             Check(PInvoke.MFFrameRateToAverageTimePerFrame(fpsNom, fpsDenom, out ulong sampleDuration));
             return (long)sampleDuration;

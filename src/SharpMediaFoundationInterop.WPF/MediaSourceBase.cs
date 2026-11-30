@@ -1,15 +1,12 @@
 ﻿using System;
-using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Windows.Win32.Media.MediaFoundation;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Threading.Tasks;
-using Windows.Win32;
 using SharpMediaFoundationInterop.Codecs;
 using SharpMediaFoundationInterop.Utils;
 using System.Threading;
-using System.Collections.Concurrent;
 
 namespace SharpMediaFoundationInterop.WPF
 {
@@ -40,6 +37,10 @@ namespace SharpMediaFoundationInterop.WPF
         private PixelFormat PixelFormatOf(VideoInfo info) =>
             !HandsOutDecoded ? _outputFormat
             : info.FrameFormat == VideoFrameFormat.NV12 ? PixelFormat.NV12 : PixelFormat.Yuv;
+
+        // a video, not a picture; nothing to let go of out of sight: a file waits where it was
+        bool IVideoSource.IsStill => false;
+        void IVideoSource.SetSuspended(bool suspended) { }
 
         /// <summary>
         /// NV12, or <see cref="PixelFormat.Yuv"/>, hands frames out as the decoder makes them - NV12, or of the stream's
@@ -344,18 +345,9 @@ namespace SharpMediaFoundationInterop.WPF
         /// The decoded audio frames, of one size for a stream, kept for reuse: a frame handed out is the exact size of its
         /// PCM, which its consumer takes its length from, so ArrayPool's larger arrays would not do.
         /// </summary>
-        private readonly ConcurrentBag<byte[]> _audioPool = new ConcurrentBag<byte[]>();
+        private readonly FramePool _audioPool = new FramePool(16);
 
-        private byte[] RentAudio(int size)
-        {
-            while (_audioPool.TryTake(out var pooled))
-            {
-                if (pooled.Length == size)
-                    return pooled;
-                // a frame of a size the stream no longer decodes to is let go
-            }
-            return new byte[size];
-        }
+        private byte[] RentAudio(int size) => _audioPool.Rent(size);
 
         /// <summary>The time of the access unit decoded last: what one with no time of its own goes in at.</summary>
         private long _lastVideoTime;
@@ -533,7 +525,7 @@ namespace SharpMediaFoundationInterop.WPF
             {
                 // as the decoder made it, of its coded size: the GPU converts it
                 int size = (int)VideoFrameFormats.FrameSize(format, videoInfo.Width, videoInfo.Height);
-                byte[] frame = ArrayPool<byte>.Shared.Rent(size);
+                byte[] frame = FramePool.Shared.Rent(size);
                 Buffer.BlockCopy(decodedFrame, 0, frame, 0, Math.Min(size, decodedFrame.Length));
                 _videoRenderQueue.Enqueue((frame, frameTime));
                 Interlocked.Increment(ref _videoFrames);
@@ -542,7 +534,7 @@ namespace SharpMediaFoundationInterop.WPF
 
             // converted here, of the stream's color, top-down: the picture, the top left of the coded frame, turned as
             // it is shown
-            byte[] picture = ArrayPool<byte>.Shared.Rent(_imageBufferLen);
+            byte[] picture = FramePool.Shared.Rent(_imageBufferLen);
             _color.Convert(decodedFrame, format, (int)VideoFrameFormats.Stride(format, videoInfo.Width), (int)videoInfo.Height,
                 (int)videoInfo.OriginalWidth, (int)videoInfo.OriginalHeight, picture, (int)videoInfo.ShownWidth, _bytesPerPixel,
                 FramePlacement.Whole((int)videoInfo.OriginalWidth, (int)videoInfo.OriginalHeight, videoInfo.Orientation));
@@ -881,7 +873,7 @@ namespace SharpMediaFoundationInterop.WPF
 
         // The decoder's output in hand, decoded on the GPU: a texture of its own, copied out into one of the pool before the
         // next is asked for. Null where the output is in the NV12 buffer, of the CPU's memory.
-        private IMFSample _gpuOutput;
+        private DecodedFrame _gpuOutput;
 
         /// <summary>Frames decoded on the GPU, where the decoder can: see <see cref="IVideoSource.TryUseDirect3D"/>.</summary>
         public bool TryUseDirect3D(Direct3DDevice device)
@@ -890,8 +882,8 @@ namespace SharpMediaFoundationInterop.WPF
             return device != null;
         }
 
-        /// <summary>The decoder, where it is of Media Foundation's, which alone decodes on the GPU here.</summary>
-        private IMediaFoundationVideoTransform GpuDecoder => _videoDecoder as IMediaFoundationVideoTransform;
+        /// <summary>The decoder, where it can decode on the GPU.</summary>
+        private IGpuVideoTransform GpuDecoder => _videoDecoder as IGpuVideoTransform;
 
         /// <summary>
         /// Whether the frames are decoded on the GPU, of the device given: NV12, handed out to a control that converts them,
@@ -907,7 +899,7 @@ namespace SharpMediaFoundationInterop.WPF
         {
             var gpu = GpuDecoder;
             if (DecodesOnGpu(info) && gpu != null)
-                gpu.DeviceManager = _direct3D.Manager;
+                gpu.GpuDevice = _direct3D.NativeDevice;
             _videoDecoder.Initialize();
             if (DecodesOnGpu(info) && gpu != null && gpu.UsesDevice && gpu.ProvidesSamples && _gpuPool == null)
                 _gpuPool = new GpuFramePool(_direct3D, info.Width, info.Height);
@@ -925,29 +917,19 @@ namespace SharpMediaFoundationInterop.WPF
             if (gpu == null || !gpu.ProvidesSamples)
                 return _videoDecoder.ProcessOutput(ref _nv12Buffer, out _, out frameTime);
 
-            if (!gpu.ProcessOutput(out IMFSample sample, out frameTime))
+            if (!gpu.ProcessOutput(out DecodedFrame frame, out frameTime))
                 return false;
 
-            sample.GetBufferByIndex(0, out IMFMediaBuffer buffer);
-            try
+            if (_gpuPool != null && frame.IsOnGpu)
             {
-                if (_gpuPool != null && buffer is IMFDXGIBuffer)
-                {
-                    _gpuOutput = sample;
-                    return true;
-                }
-
-                // of the CPU's memory after all: into the buffer, as a decoder filling ours does
-                sample.ConvertToContiguousBuffer(out IMFMediaBuffer contiguous);
-                MediaUtils.CopyBuffer(contiguous, _nv12Buffer, out _);
-                Marshal.ReleaseComObject(contiguous);
-                Marshal.ReleaseComObject(sample);
+                _gpuOutput = frame;
                 return true;
             }
-            finally
-            {
-                Marshal.ReleaseComObject(buffer);
-            }
+
+            // of the CPU's memory after all: into the buffer, as a decoder filling ours does
+            using (frame)
+                frame.CopyTo(_nv12Buffer, out _);
+            return true;
         }
 
         /// <summary>Lets go of the output in hand, not shown.</summary>
@@ -955,7 +937,7 @@ namespace SharpMediaFoundationInterop.WPF
         {
             if (_gpuOutput != null)
             {
-                Marshal.ReleaseComObject(_gpuOutput);
+                _gpuOutput.Dispose();
                 _gpuOutput = null;
             }
         }
@@ -970,7 +952,7 @@ namespace SharpMediaFoundationInterop.WPF
                 return frame;
             }
 
-            byte[] copy = ArrayPool<byte>.Shared.Rent(_nv12Buffer.Length);
+            byte[] copy = FramePool.Shared.Rent(_nv12Buffer.Length);
             Buffer.BlockCopy(_nv12Buffer, 0, copy, 0, _nv12Buffer.Length);
             return copy;
         }
@@ -992,7 +974,7 @@ namespace SharpMediaFoundationInterop.WPF
             if (frame is GpuVideoFrame gpu)
                 gpu.Release();
             else if (frame is byte[] bytes)
-                ArrayPool<byte>.Shared.Return(bytes);
+                FramePool.Shared.Return(bytes);
         }
 
         /// <summary>Gives a frame of <see cref="GetVideoFrame"/> back.</summary>
@@ -1086,7 +1068,7 @@ namespace SharpMediaFoundationInterop.WPF
                 Pcm = info.PcmFormat,
             });
             _audioDecoder.Initialize();
-            _audioConversion = _audioDecoder.OutputFormat == PInvoke.MFAudioFormat_Float ? AudioConversion.FloatToInt32
+            _audioConversion = _audioDecoder.OutputFormat == MediaFormats.Float ? AudioConversion.FloatToInt32
                 : _audioDecoder.BitsPerSample == 24 ? AudioConversion.Int24ToInt32 : AudioConversion.None;
             _decodedBytesPerSecond = (long)_audioDecoder.SampleRate * _audioDecoder.Channels * _audioDecoder.BitsPerSample / 8;
             _audioTrimBefore = AudioStart;
@@ -1096,13 +1078,12 @@ namespace SharpMediaFoundationInterop.WPF
 
         public void ReturnVideoSample(byte[] decoded)
         {
-            ArrayPool<byte>.Shared.Return(decoded);
+            FramePool.Shared.Return(decoded);
         }
 
         public void ReturnAudioSample(byte[] decoded)
         {
-            if (decoded != null && decoded.Length > 0)
-                _audioPool.Add(decoded);
+            _audioPool.Return(decoded);
         }
 
         protected virtual void Dispose(bool disposing)

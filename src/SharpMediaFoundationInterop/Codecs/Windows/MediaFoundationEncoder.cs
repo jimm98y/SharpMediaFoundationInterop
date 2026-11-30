@@ -9,7 +9,7 @@ namespace SharpMediaFoundationInterop.Codecs
     /// made for the <see cref="VideoEncoderOptions"/>, which go to it as ICodecAPI properties. NV12 in.
     /// </summary>
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public sealed class MediaFoundationEncoder : MediaFoundationVideoCodec, IMediaVideoEncoder
+    internal sealed class MediaFoundationEncoder : MediaFoundationVideoCodec, IMediaVideoEncoder
     {
         private readonly Dictionary<Guid, string> _settings = new Dictionary<Guid, string>();
         private readonly List<string> _unapplied = new List<string>();
@@ -53,6 +53,10 @@ namespace SharpMediaFoundationInterop.Codecs
                 Set(CodecApiProperties.GopSize, options.KeyFrameInterval, nameof(options.KeyFrameInterval));
             if (options.Threads > 0)
                 Set(CodecApiProperties.NumWorkerThreads, options.Threads, nameof(options.Threads));
+            if (options.LowLatency)
+                Set(CodecApiProperties.LowLatencyMode, true, nameof(options.LowLatency));
+            if (options.TemporalLayers > 1)
+                Set(CodecApiProperties.TemporalLayerCount, options.TemporalLayers, nameof(options.TemporalLayers));
         }
 
         /// <summary>Whether there is an encoder of the codec here; whether it is installed shows as it is initialized.</summary>

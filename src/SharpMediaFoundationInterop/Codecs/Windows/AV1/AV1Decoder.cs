@@ -7,7 +7,7 @@ using Windows.Win32.Media.MediaFoundation;
 namespace SharpMediaFoundationInterop.Codecs
 {
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public class AV1Decoder : VideoTransformBase
+    internal class AV1Decoder : VideoTransformBase
     {
         public const uint AV1_RES_MULTIPLE = 1;
 
@@ -27,7 +27,7 @@ namespace SharpMediaFoundationInterop.Codecs
             _format = format;
         }
 
-        protected override IMFTransform Create()
+        private protected override IMFTransform Create()
         {
             const uint streamId = 0;
 

@@ -13,7 +13,7 @@ namespace SharpMediaFoundationInterop.Codecs
     /// final STREAMINFO - its total samples, frame sizes and MD5 - which completes it.
     /// </summary>
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public class FlacEncoder : AudioTransformBase
+    internal class FlacEncoder : AudioTransformBase
     {
         public const uint FLAC_BLOCK_SIZE = 4096;
 
@@ -74,7 +74,7 @@ namespace SharpMediaFoundationInterop.Codecs
         }
 
         /// <summary>The final stream info, which completes STREAMINFO's frame sizes, total samples and MD5.</summary>
-        protected override unsafe void OnOutputWithoutData(IMFSample sample)
+        private protected override unsafe void OnOutputWithoutData(IMFSample sample)
         {
             Guid key = FlacFinalStreamInfo;
             byte[] info;
@@ -113,7 +113,7 @@ namespace SharpMediaFoundationInterop.Codecs
             Buffer.BlockCopy(info, 36, s, p, 16);
         }
 
-        protected override IMFTransform Create()
+        private protected override IMFTransform Create()
         {
             const uint streamId = 0;
 

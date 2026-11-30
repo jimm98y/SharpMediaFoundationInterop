@@ -8,6 +8,8 @@
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
 	<GeneratePackageOnBuild>False</GeneratePackageOnBuild>
+	<!-- Windows 11's look, of the Fluent theme of ThemeMode, which is marked experimental -->
+	<NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -80,8 +82,8 @@
 		</None>
 	</ItemGroup>
 	<ItemGroup>
-	  <ProjectReference Include="..\..\..\SharpMP4\src\SharpMP4\SharpMP4.csproj" />
-	  <ProjectReference Include="..\..\..\SharpRealTimeStreaming\src\SharpRTSPClient\SharpRTSPClient.csproj" />
+	  <PackageReference Include="SharpMP4" Version="0.4.0" />
+	  <PackageReference Include="SharpRTSPClient" Version="0.8.1" />
 	  <ProjectReference Include="..\..\..\SharpWebRTC\src\SharpWebRTC\SharpWebRTC.csproj" />
 	</ItemGroup>
 

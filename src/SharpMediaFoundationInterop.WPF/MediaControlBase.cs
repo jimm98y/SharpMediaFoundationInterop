@@ -1,6 +1,6 @@
 ﻿using SharpMediaFoundationInterop.Output;
 using System;
-using System.Collections.Concurrent;
+using SharpMediaFoundationInterop.Utils;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -118,7 +118,7 @@ namespace SharpMediaFoundationInterop.WPF
         /// Decoded frames waiting to be shown, each with its time - -1 to be shown as it comes - the number of the seek it is
         /// of, which a later seek leaves it behind, and when it was queued, on the clock's stopwatch.
         /// </summary>
-        private ConcurrentQueue<(object Frame, long Timestamp, long Request, long Queued)> _videoOut = new ConcurrentQueue<(object Frame, long Timestamp, long Request, long Queued)>();
+        private FrameQueue<(object Frame, long Timestamp, long Request, long Queued)> _videoOut = new FrameQueue<(object Frame, long Timestamp, long Request, long Queued)>();
 
         private bool _disposedValue;
 
@@ -149,6 +149,7 @@ namespace SharpMediaFoundationInterop.WPF
 
         private bool _isLooping = false;
         private bool _isMute = false;
+        private float _gain = 1;
 
         /// <summary>
         /// Whether a video plays again from the start as it ends - the overlay's Repeat button, R; off, it stops there,
@@ -223,6 +224,43 @@ namespace SharpMediaFoundationInterop.WPF
                 sender._isMute = (bool)e.NewValue;
             }
         }
+
+        /// <summary>
+        /// How loud the sound is played, from 0 to 1, the default: the overlay's volume slider. The samples are scaled by its
+        /// square, which is heard as even steps, as a player's slider is. Turned, the sound is no longer <see cref="Mute"/>d.
+        /// </summary>
+        public double Volume
+        {
+            get { return (double)GetValue(VolumeProperty); }
+            set { SetValue(VolumeProperty, value); }
+        }
+
+        public static readonly DependencyProperty VolumeProperty =
+            DependencyProperty.Register("Volume", typeof(double), typeof(MediaControlBase),
+                new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, OnVolumeChanged, (d, value) => Math.Clamp((double)value, 0, 1)));
+
+        private static void OnVolumeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            if (d is MediaControlBase sender)
+            {
+                double volume = (double)e.NewValue;
+                Volatile.Write(ref sender._gain, (float)(volume * volume));
+                // a volume turned up is to be heard; of none, there is nothing to unmute for
+                if (volume > 0 && sender.IsLoaded)
+                    sender.Mute = false;
+            }
+        }
+
+        /// <summary>Whether the source has sound that plays: the overlay's mute button and volume are shown for it.</summary>
+        public bool HasAudio
+        {
+            get { return (bool)GetValue(HasAudioProperty); }
+            private set { SetValue(HasAudioPropertyKey, value); }
+        }
+
+        private static readonly DependencyPropertyKey HasAudioPropertyKey =
+            DependencyProperty.RegisterReadOnly("HasAudio", typeof(bool), typeof(MediaControlBase), new PropertyMetadata(false));
+        public static readonly DependencyProperty HasAudioProperty = HasAudioPropertyKey.DependencyProperty;
 
         #region Trick play properties
 
@@ -666,7 +704,6 @@ namespace SharpMediaFoundationInterop.WPF
             Loaded += VideoControl_Loaded;
             Unloaded += VideoControl_Unloaded;
             IsVisibleChanged += VideoControl_IsVisibleChanged;
-            CompositionTarget.Rendering += CompositionTarget_Rendering;
 
             _hideTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
             _soundClock = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Normal, SoundClock_Tick, Dispatcher);
@@ -741,8 +778,31 @@ namespace SharpMediaFoundationInterop.WPF
             _closingWindows.Remove(window);
             if (e.Cancel || Window.GetWindow(this) != window)
                 return;
-            CompositionTarget.Rendering -= CompositionTarget_Rendering;
+            _closed = true;
+            HookRendering(false);
             StopThreads();
+        }
+
+        /// <summary>Whether the window the control was in has closed: it draws nothing more.</summary>
+        private bool _closed;
+
+        private bool _renderingHooked;
+
+        /// <summary>
+        /// Draws at each frame WPF renders, or stops: in sight, and not of a closed window, it does. WPF renders the whole
+        /// window at every refresh of the screen while any handler of <see cref="CompositionTarget.Rendering"/> is there,
+        /// and allocates as it does: a control out of sight - on another tab - has nothing to draw.
+        /// </summary>
+        private void HookRendering(bool hook)
+        {
+            hook &= !_closed;
+            if (hook == _renderingHooked)
+                return;
+            _renderingHooked = hook;
+            if (hook)
+                CompositionTarget.Rendering += CompositionTarget_Rendering;
+            else
+                CompositionTarget.Rendering -= CompositionTarget_Rendering;
         }
 
         public override void OnApplyTemplate()
@@ -1024,6 +1084,7 @@ namespace SharpMediaFoundationInterop.WPF
         /// <summary>Runs the clock and the sound, or stops them where they are, as <see cref="IsHalted"/> says.</summary>
         private void ApplyRunning()
         {
+            HookRendering(!_hidden);
             Wake();
             if (IsHalted)
                 _stopwatch.Stop();
@@ -1047,7 +1108,8 @@ namespace SharpMediaFoundationInterop.WPF
                 if (Interlocked.Read(ref _request) != request)
                     return; // sought elsewhere since
 
-                if (_isLooping && _rate > 0)
+                // a picture is shown and held: repeated, it would be handed out and drawn again at every frame
+                if (_isLooping && _rate > 0 && !IsStill)
                 {
                     Interlocked.Exchange(ref _endedRequest, -1);
                     SeekTo(SeekableSource?.StartTime ?? 0, _rate);
@@ -1135,6 +1197,9 @@ namespace SharpMediaFoundationInterop.WPF
                     break;
                 case Key.H when HasSoundField:
                     ToggleBinaural();
+                    break;
+                case Key.M when HasAudio:
+                    Mute = !Mute;
                     break;
                 case Key.E when IsStereo:
                     NextEyeView();
@@ -1286,11 +1351,19 @@ namespace SharpMediaFoundationInterop.WPF
                 && Interlocked.Read(ref _endedRequest) == Interlocked.Read(ref _request))
                 Position = Duration;
 
+            // The thumb moved as it moves a pixel at least, or comes to either end: not of every frame, each of which would
+            // box the value, and lay the bar out again - and the window's layout with it, which allocates as it goes.
             if (_seekSlider != null && !_dragging)
             {
-                _updatingSlider = true;
-                _seekSlider.Value = Math.Min(_seekSlider.Maximum, Position.Ticks);
-                _updatingSlider = false;
+                double value = Math.Min(_seekSlider.Maximum, Position.Ticks);
+                double current = _seekSlider.Value;
+                double perPixel = (_seekSlider.Maximum - _seekSlider.Minimum) / Math.Max(1, _seekSlider.ActualWidth);
+                if (value != current && (Math.Abs(value - current) >= perPixel || value == _seekSlider.Maximum || value == _seekSlider.Minimum))
+                {
+                    _updatingSlider = true;
+                    _seekSlider.Value = value;
+                    _updatingSlider = false;
+                }
             }
 
             // of frames: the frame shown, of how many, where they are known
@@ -1936,12 +2009,30 @@ namespace SharpMediaFoundationInterop.WPF
 
         private void VideoLoop(StopFlag stop)
         {
+            // the source told it is out of sight, or in sight again, as the control is: of this thread, between its reads -
+            // once it is initialized, which it is in sight, and as its surface is made
+            bool suspended = false;
+            IVideoSource told = null;
             while (!stop.Requested)
             {
                 bool worked = false;
                 try
                 {
-                    if (!_hidden && _source is IVideoSource videoSource)
+                    bool hidden = _hidden;
+                    if (_source is IVideoSource shown && HasSurface)
+                    {
+                        if (!ReferenceEquals(shown, told))
+                        {
+                            told = shown;
+                            suspended = false;
+                        }
+                        if (hidden != suspended)
+                        {
+                            shown.SetSuspended(hidden);
+                            suspended = hidden;
+                        }
+                    }
+                    if (!hidden && _source is IVideoSource videoSource)
                         worked = DecodeVideoPass(videoSource);
                 }
                 catch (Exception ex)
@@ -2115,7 +2206,7 @@ namespace SharpMediaFoundationInterop.WPF
                 // its speaker mask says: of 5.1, headphones in the sound card's jack - of the front pair - would hear nothing.
                 bool monoToStereo = ambisonics == null && audioInfo.ChannelCount == 1;
                 uint channels = ambisonics?.Channels ?? (monoToStereo ? 2 : audioInfo.ChannelCount);
-                ShowSoundField(ambisonics);
+                ShowSoundField(ambisonics, true);
 
                 lock (_waveSync)
                 {
@@ -2137,11 +2228,12 @@ namespace SharpMediaFoundationInterop.WPF
         }
 
         /// <summary>Of the sound's thread, whether there is a sound field, and what it is heard on, for the overlay.</summary>
-        private void ShowSoundField(AmbisonicRenderer ambisonics)
+        private void ShowSoundField(AmbisonicRenderer ambisonics, bool hasAudio)
         {
             bool field = ambisonics != null, binaural = ambisonics?.IsBinaural == true;
             Dispatcher.BeginInvoke(() =>
             {
+                HasAudio = hasAudio;
                 HasSoundField = field;
                 IsBinaural = binaural;
                 CommandManager.InvalidateRequerySuggested();
@@ -2156,7 +2248,7 @@ namespace SharpMediaFoundationInterop.WPF
                 this._waveOut = null;
                 this._ambisonics = null;
                 this._audioClockStart = -1;
-                ShowSoundField(null);
+                ShowSoundField(null, false);
             }
 
             return Task.CompletedTask;
@@ -2199,6 +2291,10 @@ namespace SharpMediaFoundationInterop.WPF
                         if (_isMute)
                         {
                             Array.Fill<byte>(sample, 0);
+                        }
+                        else
+                        {
+                            ScaleVolume(sample, (int)(audioInfo?.BitsPerSample ?? 16));
                         }
 
                         byte[] played = sample;
@@ -2250,6 +2346,25 @@ namespace SharpMediaFoundationInterop.WPF
             }
 
             return false;
+        }
+
+        /// <summary>The decoded sound, integer PCM of 16 or 32 bits, made as loud as <see cref="Volume"/> says, in place.</summary>
+        private void ScaleVolume(byte[] sample, int bitsPerSample)
+        {
+            float gain = Volatile.Read(ref _gain);
+            if (gain >= 1)
+                return;
+
+            if (bitsPerSample == 32)
+            {
+                foreach (ref int value in MemoryMarshal.Cast<byte, int>(sample.AsSpan()))
+                    value = (int)(value * gain);
+            }
+            else if (bitsPerSample == 16)
+            {
+                foreach (ref short value in MemoryMarshal.Cast<byte, short>(sample.AsSpan()))
+                    value = (short)(value * gain);
+            }
         }
 
         private void StartPlaying()

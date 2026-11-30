@@ -45,7 +45,7 @@ IDXGIAdapter1
 D3D11CreateDevice
 D3D11_SDK_VERSION
 IDXGIOutput5
-SetProcessDpiAwarenessContext
+SetThreadDpiAwarenessContext
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 ID3D11VideoDevice
 ID3D11VideoContext
@@ -67,8 +67,6 @@ IMFDXGIBuffer
 MFCreateDXGIDeviceManager
 _MFT_OUTPUT_STREAM_INFO_FLAGS
 MF_SA_D3D11_AWARE
-D3DCompile
-ID3DBlob
 ID3D11VertexShader
 ID3D11PixelShader
 ID3D11SamplerState

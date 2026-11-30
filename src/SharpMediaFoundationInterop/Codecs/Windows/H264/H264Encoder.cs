@@ -7,7 +7,7 @@ using Windows.Win32.Media.MediaFoundation;
 namespace SharpMediaFoundationInterop.Codecs
 {
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public class H264Encoder : VideoTransformBase
+    internal class H264Encoder : VideoTransformBase
     {
         public const uint H264_RES_MULTIPLE = 16;
 
@@ -22,7 +22,7 @@ namespace SharpMediaFoundationInterop.Codecs
             this.AvgBitrate = avgBitrate;
         }
 
-        protected override IMFTransform Create()
+        private protected override IMFTransform Create()
         {
             const uint streamId = 0;
 

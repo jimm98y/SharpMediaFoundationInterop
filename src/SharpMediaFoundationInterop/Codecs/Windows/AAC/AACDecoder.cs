@@ -8,7 +8,7 @@ using Windows.Win32.Media.MediaFoundation;
 namespace SharpMediaFoundationInterop.Codecs
 {
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public class AACDecoder : AudioTransformBase
+    internal class AACDecoder : AudioTransformBase
     {
         public override Guid InputFormat => PInvoke.MFAudioFormat_AAC;
         public override Guid OutputFormat => PInvoke.MFAudioFormat_PCM;
@@ -19,13 +19,6 @@ namespace SharpMediaFoundationInterop.Codecs
         public AACDecoder(uint channels, uint sampleRate, byte[] userData, int channelConfiguration)
           : base(1024, channels, sampleRate, 16) // PCM = 16 bit, Float = 32 bit
         {
-            if (sampleRate != 44100 && sampleRate != 48000)
-            {
-                throw new ArgumentException(
-                    $"MediaFoundation AAC encoder does not support sample rate {sampleRate} Hz. " +
-                    $"The only supported sample rates are 44100 and 48000 Hz.");
-            }
-
             if (userData == null)
             {
                 throw new ArgumentNullException(nameof(userData));
@@ -35,7 +28,7 @@ namespace SharpMediaFoundationInterop.Codecs
             ChannelConfiguration = channelConfiguration;
         }
 
-        protected override IMFTransform Create()
+        private protected override IMFTransform Create()
         {
             const uint streamId = 0;
 

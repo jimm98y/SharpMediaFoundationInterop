@@ -1,8 +1,6 @@
 ﻿using SharpMediaFoundationInterop.Codecs;
 using SharpMediaFoundationInterop.Input;
 using SharpMediaFoundationInterop.Utils;
-using System.Buffers;
-using Windows.Win32;
 
 namespace SharpMediaFoundationInterop.WPF
 {
@@ -18,7 +16,7 @@ namespace SharpMediaFoundationInterop.WPF
 
         public byte[] Empty { get; private set; } = new byte[0];
 
-        private ColorConverter _converter;
+        private IMediaVideoTransform _converter;
 
         public VideoInfo VideoInfo { get; private set; }
 
@@ -29,6 +27,11 @@ namespace SharpMediaFoundationInterop.WPF
 
         public byte[] GetVideoSample(out long timestamp)
         {
+            // the camera let go of, out of sight: no frame
+            timestamp = 0;
+            if (_device == null)
+                return Empty;
+
             // the capture time the device gives the frame, in 100 ns units
             if (_device.ReadSample(_yuy2Buffer, out timestamp))
             {
@@ -36,7 +39,7 @@ namespace SharpMediaFoundationInterop.WPF
                 {
                     if (_converter.ProcessOutput(ref _rgbBuffer, out _))
                     {
-                        var decoded = ArrayPool<byte>.Shared.Rent(_imageBufferLen);
+                        var decoded = FramePool.Shared.Rent(_imageBufferLen);
 
                         BitmapUtils.CopyBitmap(
                             _rgbBuffer,
@@ -64,7 +67,8 @@ namespace SharpMediaFoundationInterop.WPF
                 _device.Initialize();
                 _yuy2Buffer = new byte[_device.OutputSize];
 
-                _converter = new ColorConverter(_device.OutputFormat, PInvoke.MFVideoFormat_RGB24, _device.Width, _device.Height);
+                _converter = MediaCodecs.CreateColorConverter(_device.OutputFormat, MediaFormats.RGB24,
+                    new ColorConverterOptions { Width = _device.Width, Height = _device.Height });
                 _converter.Initialize();
 
                 _bytesPerPixel = 3;
@@ -86,7 +90,37 @@ namespace SharpMediaFoundationInterop.WPF
 
         public void ReturnVideoSample(byte[] decoded)
         {
-            ArrayPool<byte>.Shared.Return(decoded);
+            FramePool.Shared.Return(decoded);
+        }
+
+        // the camera's frames as it gives them, on the CPU
+        public bool TrySetOutputFormat(PixelFormat format) => false;
+        public bool TryUseDirect3D(Direct3DDevice device) => false;
+        public bool IsStill => false;
+        public object GetVideoFrame(out long timestamp) => GetVideoSample(out timestamp);
+        public void ReturnVideoFrame(object frame) => ReturnVideoSample((byte[])frame);
+
+        /// <summary>Out of sight, the camera let go of - its light off - and opened again as the control is shown.</summary>
+        public void SetSuspended(bool suspended)
+        {
+            if (suspended && _device != null)
+            {
+                CloseDevice();
+                if (Log.InfoEnabled) Log.Info("Camera closed: out of sight");
+            }
+            else if (!suspended && _device == null && !_disposedValue)
+            {
+                OpenAsync();
+                if (Log.InfoEnabled) Log.Info("Camera opened again: in sight");
+            }
+        }
+
+        private void CloseDevice()
+        {
+            _converter?.Dispose();
+            _converter = null;
+            _device?.Dispose();
+            _device = null;
         }
 
         protected virtual void Dispose(bool disposing)
@@ -97,10 +131,7 @@ namespace SharpMediaFoundationInterop.WPF
                 {
                 }
 
-                if(_device != null)
-                {
-                    _device.Dispose();
-                }
+                CloseDevice();
 
                 _disposedValue = true;
             }

@@ -12,7 +12,7 @@ namespace SharpMediaFoundationInterop.Codecs
     /// waits: it is given one of a frame's PCM.
     /// </summary>
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public class AlacDecoder : AudioTransformBase
+    internal class AlacDecoder : AudioTransformBase
     {
         public override Guid InputFormat => PInvoke.MFAudioFormat_ALAC;
         public override Guid OutputFormat => PInvoke.MFAudioFormat_PCM;
@@ -36,7 +36,7 @@ namespace SharpMediaFoundationInterop.Codecs
                 FrameLength = 4096;
         }
 
-        protected override IMFTransform Create()
+        private protected override IMFTransform Create()
         {
             const uint streamId = 0;
 

@@ -13,7 +13,7 @@ namespace SharpMediaFoundationInterop.Codecs
     /// frame says again for itself.
     /// </summary>
     [SupportedOSPlatform("windows10.0.17763.0")]
-    public class AlacEncoder : AudioTransformBase
+    internal class AlacEncoder : AudioTransformBase
     {
         public const uint ALAC_FRAME_LENGTH = 4096;
 
@@ -41,7 +41,7 @@ namespace SharpMediaFoundationInterop.Codecs
             MagicCookie = cookie;
         }
 
-        protected override IMFTransform Create()
+        private protected override IMFTransform Create()
         {
             const uint streamId = 0;
 

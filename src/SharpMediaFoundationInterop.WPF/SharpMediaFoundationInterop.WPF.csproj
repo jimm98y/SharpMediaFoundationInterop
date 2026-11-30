@@ -1,12 +1,16 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0-windows10.0.17763.0;net10.0-windows10.0.17763.0</TargetFrameworks>
+    <TargetFrameworks>net472;net8.0-windows;net10.0-windows</TargetFrameworks>
+	<LangVersion>latest</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 	<UseWPF>true</UseWPF>
 	<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
+	<!-- one target framework at a time: built side by side on one node, WPF's markup compilation of the one loses the other's
+	     _MarkupCompile.lref, skips its second pass and fails with CS2001 on GeneratedInternalTypeHelper.g.cs -->
+	<BuildInParallel>false</BuildInParallel>
   </PropertyGroup>
 
 	<ItemGroup>
@@ -19,6 +23,55 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- the renderer's shaders, compiled ahead of time by Shaders/build-shaders.ps1: no compiler is needed where it runs (not of a
+		     culture: "ps" of "YuvShader.ps.cso" would be taken for Pashto, and the file put in a satellite assembly) -->
+		<EmbeddedResource Include="Shaders\*.cso" LogicalName="SharpMediaFoundationInterop.WPF.Shaders.%(Filename)%(Extension)" WithCulture="false" />
+	</ItemGroup>
+
+	<ItemGroup>
 	  <ProjectReference Include="..\SharpMediaFoundationInterop\SharpMediaFoundationInterop.csproj" />
 	</ItemGroup>
+
+	<!-- the Direct3D this library draws with, of its own: internal, as the core's Win32 interop is -->
+	<ItemGroup>
+	  <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.275">
+	    <PrivateAssets>all</PrivateAssets>
+	    <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+	  </PackageReference>
+	</ItemGroup>
+
+	<!-- the public API: listed in PublicAPI.*.txt, and checked against the last release (doc/public-api.md) -->
+	<ItemGroup>
+		<PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+	</ItemGroup>
+
+	<!-- .NET Framework: what it lacks of .NET's of Meziantou.Polyfill, as the core library's -->
+	<PropertyGroup Condition="'$(TargetFramework)' == 'net472'">
+		<IsLegacyTarget>true</IsLegacyTarget>
+		<!-- CsWin32 makes these of its own; the version check is the core library's, of RtlGetVersion (its Utils/Polyfills.cs) -->
+		<MeziantouPolyfill_ExcludedPolyfills>
+			T:System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute;
+			T:System.Diagnostics.CodeAnalysis.UnscopedRefAttribute;
+			M:System.OperatingSystem.IsWindowsVersionAtLeast(System.Int32,System.Int32,System.Int32,System.Int32)
+		</MeziantouPolyfill_ExcludedPolyfills>
+		<!-- the API is listed of .NET's of 8 and 10, where nint is nint, not IntPtr -->
+		<NoWarn>$(NoWarn);RS0016;RS0017</NoWarn>
+	</PropertyGroup>
+
+	<ItemGroup Condition="'$(IsLegacyTarget)' == 'true'">
+		<PackageReference Include="Meziantou.Polyfill" Version="1.0.169">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+	</ItemGroup>
+
+	<PropertyGroup>
+		<!-- a symbol gone from the API fails the build; one added warns, until listed: an addition breaks no one -->
+		<WarningsAsErrors>$(WarningsAsErrors);RS0017</WarningsAsErrors>
+		<!-- overloads with optional parameters are a style choice here, not a break -->
+		<NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+		<EnablePackageValidation>true</EnablePackageValidation>
+		<PackageValidationBaselineVersion>0.3.1</PackageValidationBaselineVersion>
+	</PropertyGroup>
+
 </Project>
