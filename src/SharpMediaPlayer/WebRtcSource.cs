@@ -4,31 +4,33 @@ using SharpRTCP;
 using SharpRTSPClient;
 using SharpWebRTC;
 using SharpWebRTC.SDP;
+using SharpWHIP;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Json;
 
 namespace SharpMediaFoundationInterop.WPF
 {
     /// <summary>
-    /// A camera of an RTSPtoWebRTC gateway (https://github.com/jimm98y/SharpRTSPtoWebRTC), received over WebRTC: the gateway
-    /// offers the camera's video - H.264, H.265, AV1 or VP9 - and its sound, Opus or G.711, as its RTSP source sends them; this
-    /// answers, and depacketizes what comes as RTSP's source does. The signalling is the gateway's: the offer of "getoffer",
-    /// the answer to "setanswer", the candidates to "addicecandidate".
+    /// A stream of a WHEP endpoint, received over WebRTC: of an RTSPtoWebRTC gateway (https://github.com/jimm98y/SharpRTSPtoWebRTC),
+    /// a camera's video - H.264, H.265, AV1 or VP9 - and its sound, Opus or G.711, as its RTSP source sends them; of any other
+    /// WHEP server the same. This offers to receive them, of SharpWHIP's <see cref="WhepClient"/>, and depacketizes what comes
+    /// as RTSP's source does.
     /// </summary>
     /// <remarks>
-    /// A session that ends once playing - the connection failed, closed or disconnected, or no media for <see cref="MediaTimeout"/>
-    /// - is connected again, every <see cref="RetryDelay"/> until it is: the frames of the new one are timed on from the last of
-    /// the old, and taken from its first key frame on. Its video is of the codec and size the first was, as the decoder was made.
+    /// A session that stops once playing - the connection failed or disconnected, or no media for <see cref="MediaTimeout"/> -
+    /// restarts its ICE first, which keeps the session and its timeline; of a restart that does not bring the media back, or of
+    /// a session closed, it is connected again, every <see cref="RetryDelay"/> until it is: the frames of the new one are timed
+    /// on from the last of the old, and taken from its first key frame on. Its video is of the codec and size the first was, as
+    /// the decoder was made.
     /// </remarks>
     public class WebRtcSource : RtpSourceBase
     {
         private static readonly HttpClient Http = new HttpClient();
 
-        /// <summary>How long after a failed connection - the gateway not there, the camera not known - another is tried.</summary>
+        /// <summary>How long after a failed connection - the server not there, the stream not known - another is tried.</summary>
         private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
 
         /// <summary>How long of no RTP a session is taken to be gone: a camera sends several frames a second.</summary>
@@ -37,9 +39,12 @@ namespace SharpMediaFoundationInterop.WPF
         /// <summary>How long a session connected again may take to its first key frame before another is tried.</summary>
         private static readonly TimeSpan KeyFrameTimeout = TimeSpan.FromSeconds(20);
 
-        private readonly string _server;
-        private readonly string _name;
+        /// <summary>How long an ICE restart may take to bring the media back before the session is connected again.</summary>
+        private static readonly TimeSpan RestartTimeout = TimeSpan.FromSeconds(5);
+
+        private readonly Uri _endpoint;
         private volatile PeerConnection _connection;
+        private volatile WhepClient _whep;
         private volatile bool _disposed;
 
         private MediaTrack _videoTrack;
@@ -67,24 +72,23 @@ namespace SharpMediaFoundationInterop.WPF
         /// <summary>What its connection does, a line at a time - ICE, DTLS, reconnections - of anything given, before it is initialized.</summary>
         public Action<string> Trace { get; set; }
 
-        /// <param name="server">
-        /// The gateway's WebRTC API: "http://localhost:5218/api/webrtc"; of a gateway of HTTP Basic authentication, of the user
-        /// and password in it - "https://user:password@host/api/webrtc" - sent of each request, not in its URL.
+        /// <param name="endpoint">
+        /// The WHEP endpoint: of an RTSPtoWebRTC gateway, of the camera's name, "http://localhost:5218/api/whep/Strbske%20Pleso".
+        /// Of a server of HTTP Basic authentication, of the user and password in it - "https://user:password@host/api/whep/camera"
+        /// - sent of each request, not in its URL.
         /// </param>
-        /// <param name="name">The camera's name, as the gateway's "getcameras" lists it.</param>
-        public WebRtcSource(string server, string name)
+        public WebRtcSource(string endpoint)
         {
-            if (server == null)
-                throw new ArgumentNullException(nameof(server));
-            var uri = new Uri(server);
+            if (endpoint == null)
+                throw new ArgumentNullException(nameof(endpoint));
+            var uri = new Uri(endpoint);
             if (!string.IsNullOrEmpty(uri.UserInfo))
             {
                 // RFC 7617: base64 of user ":" password, of UTF-8; the URL's of its escapes undone
                 _authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(Uri.UnescapeDataString(uri.UserInfo))));
-                server = uri.GetComponents(UriComponents.AbsoluteUri & ~UriComponents.UserInfo, UriFormat.UriEscaped);
+                uri = new Uri(uri.GetComponents(UriComponents.AbsoluteUri & ~UriComponents.UserInfo, UriFormat.UriEscaped));
             }
-            _server = server.TrimEnd('/');
-            _name = name ?? throw new ArgumentNullException(nameof(name));
+            _endpoint = uri;
         }
 
         // of a URL of a user and password, the Authorization header of each request
@@ -98,7 +102,7 @@ namespace SharpMediaFoundationInterop.WPF
 
         /// <summary>
         /// Connects, once: the sound's thread and the video's both initialize it, and share the one connection. A control tries
-        /// again as soon as it fails - of a gateway not there, it is tried again no sooner than <see cref="RetryDelay"/> after.
+        /// again as soon as it fails - of a server not there, it is tried again no sooner than <see cref="RetryDelay"/> after.
         /// </summary>
         public override Task InitializeAsync()
         {
@@ -133,8 +137,9 @@ namespace SharpMediaFoundationInterop.WPF
         }
 
         /// <summary>
-        /// A session: the gateway's offer, the answer to it, and - of video - its first frame that says the picture's size, of
-        /// a key frame. What was of a session before is let go of.
+        /// A session: the offer to receive the video and the sound, of the formats the decoders here take, POSTed to the WHEP
+        /// endpoint, and its answer; then - of video - its first frame that says the picture's size, of a key frame. What was
+        /// of a session before is let go of.
         /// </summary>
         private async Task ConnectAsync(TimeSpan keyFrameTimeout)
         {
@@ -146,53 +151,42 @@ namespace SharpMediaFoundationInterop.WPF
             _inBandParameterSets.Clear();
             _senderClocks.Clear();
 
-            string id = ((uint)Random.Shared.Next()).ToString();
-            string offer;
-            // the session's secret, of its offer: what its answer and candidates are taken of
-            string token;
-            using (var request = new HttpRequestMessage(HttpMethod.Get, $"{_server}/getoffer?id={id}&name={Uri.EscapeDataString(_name)}") { Headers = { Authorization = _authorization } })
-            using (var response = await Http.SendAsync(request))
-            {
-                response.EnsureSuccessStatusCode();
-                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                offer = json.RootElement.GetProperty("sdp").GetString();
-                token = json.RootElement.TryGetProperty("token", out var tokenProperty) ? tokenProperty.GetString() : null;
-            }
-
-            var connection = new PeerConnection(new PeerConnectionOptions
-            {
-                Trace = Trace,
-                // of the formats the decoders here take
-                AcceptFormat = (kind, format) => kind == "video"
-                    ? format.Name is "H264" or "H265" or "AV1" or "VP9"
-                    : format.Name.Equals("opus", StringComparison.OrdinalIgnoreCase) || format.Name is "PCMU" or "PCMA",
-            });
+            var connection = new PeerConnection(new PeerConnectionOptions { Trace = Trace });
             var sized = _videoSized;
             connection.StateChanged += (s, state) => OnStateChanged(connection, sized, state);
             connection.RtpPacketReceived += OnRtp;
             connection.RtcpPacketReceived += OnRtcp;
-            connection.LocalCandidate += (s, candidate) => _ = PostAsync($"{_server}/addicecandidate?id={id}", new { candidate = candidate.ToString(), sdpMid = "0", sdpMLineIndex = 0 }, token);
+            // of the decoders here: H.264 of its profiles - a camera's High of its own payload type - H.265, AV1 and VP9; Opus and G.711
+            var video = connection.AddTrack("video", MediaDirection.RecvOnly,
+                new RtpFormat { PayloadType = 102, Name = "H264", ClockRate = 90000, Parameters = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" },
+                new RtpFormat { PayloadType = 112, Name = "H264", ClockRate = 90000, Parameters = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f" },
+                new RtpFormat { PayloadType = 116, Name = "H265", ClockRate = 90000 },
+                new RtpFormat { PayloadType = 45, Name = "AV1", ClockRate = 90000 },
+                new RtpFormat { PayloadType = 98, Name = "VP9", ClockRate = 90000, Parameters = "profile-id=0" },
+                new RtpFormat { PayloadType = 100, Name = "VP9", ClockRate = 90000, Parameters = "profile-id=2" });
+            var audio = connection.AddTrack("audio", MediaDirection.RecvOnly,
+                new RtpFormat { PayloadType = 111, Name = "opus", ClockRate = 48000, Channels = 2, Parameters = "minptime=10;useinbandfec=1" },
+                new RtpFormat { PayloadType = 0, Name = "PCMU", ClockRate = 8000 },
+                new RtpFormat { PayloadType = 8, Name = "PCMA", ClockRate = 8000 });
+            var whep = new WhepClient(_endpoint, Http) { Authorization = _authorization };
             _connection = connection;
+            _whep = whep;
             if (_disposed)
             {
                 CloseConnection();
                 throw new ObjectDisposedException(nameof(WebRtcSource));
             }
 
-            string answer = await connection.CreateAnswerAsync(offer);
-            _videoTrack = connection.Tracks.FirstOrDefault(t => t.Kind == "video");
-            _audioTrack = connection.Tracks.FirstOrDefault(t => t.Kind == "audio");
+            // the offer of its candidates, and the answer of the server's
+            await whep.ConnectAsync(connection);
+            // of what the server does not send - a camera of no sound - the track is rejected
+            _videoTrack = video.IsRejected ? null : video;
+            _audioTrack = audio.IsRejected ? null : audio;
             if (AudioInfo == null)
                 AudioInfo = CreateAudioInfo(_audioTrack);
             if (_videoTrack == null)
                 _videoSized.TrySetResult(true);
             Interlocked.Exchange(ref _lastRtpAt, Environment.TickCount64);
-
-            await PostAsync($"{_server}/setanswer?id={id}", new { type = "answer", sdp = answer }, token);
-
-            // the candidates the answer has, as a browser trickles them too
-            foreach (var candidate in connection.IceAgent.LocalCandidates)
-                await PostAsync($"{_server}/addicecandidate?id={id}", new { candidate = candidate.ToString(), sdpMid = _videoTrack?.Mid ?? _audioTrack?.Mid ?? "0", sdpMLineIndex = 0 }, token);
 
             // the picture's size comes with the first parameter sets, or key frame
             if (await Task.WhenAny(_videoSized.Task, Task.Delay(keyFrameTimeout)) != _videoSized.Task)
@@ -200,21 +194,14 @@ namespace SharpMediaFoundationInterop.WPF
             await _videoSized.Task;
         }
 
-        private async Task PostAsync(string url, object body, string token)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, url)
-            {
-                Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
-                Headers = { Authorization = _authorization },
-            };
-            if (token != null)
-                request.Headers.Add("X-Session-Token", token);
-            using var response = await Http.SendAsync(request);
-            response.EnsureSuccessStatusCode();
-        }
-
+        // the session ended - its DELETE, of which the server stops sending, and of its last viewer, pulling the camera - and its
+        //  connection closed
         private void CloseConnection()
         {
+            var whep = _whep;
+            _whep = null;
+            if (whep != null)
+                _ = whep.DisconnectAsync().ContinueWith(t => Trace?.Invoke($"Ending the session failed: {t.Exception?.GetBaseException().Message}"), TaskContinuationOptions.OnlyOnFaulted);
             var connection = _connection;
             _connection = null;
             connection?.Close();
@@ -230,9 +217,9 @@ namespace SharpMediaFoundationInterop.WPF
 
             // before the picture's size came - ICE of no pair that works, DTLS of no handshake - its connecting fails, rather
             // than wait; once playing, it is connected again
-            if (sized.TrySetException(new IOException($"The WebRTC connection to {_server} is {state.ToString().ToLowerInvariant()}.")))
+            if (sized.TrySetException(new IOException($"The WebRTC connection to {_endpoint} is {state.ToString().ToLowerInvariant()}.")))
                 return;
-            Reconnect($"the connection is {state.ToString().ToLowerInvariant()}");
+            Reconnect($"the connection is {state.ToString().ToLowerInvariant()}", restart: state != PeerConnectionState.Closed);
         }
 
         // once a second, of a session playing: whether its media still comes
@@ -242,11 +229,49 @@ namespace SharpMediaFoundationInterop.WPF
                 return;
             long silent = Environment.TickCount64 - Interlocked.Read(ref _lastRtpAt);
             if (silent > MediaTimeout.TotalMilliseconds)
-                Reconnect($"no media for {silent / 1000} s");
+                Reconnect($"no media for {silent / 1000} s", restart: true);
         }
 
-        /// <summary>Connects again, once at a time, every <see cref="RetryDelay"/> until it is, or until disposed.</summary>
-        private void Reconnect(string reason)
+        /// <summary>
+        /// Of the session still there, an ICE restart first (RFC 9725 4.3.2): new credentials of both sides, of a path that may
+        /// be another, of the session, its DTLS and its timeline kept. True once its media comes again in <see cref="RestartTimeout"/>.
+        /// </summary>
+        private async Task<bool> TryRestartIceAsync()
+        {
+            var whep = _whep;
+            var connection = _connection;
+            if (whep == null || connection == null)
+                return false;
+            long started = Environment.TickCount64;
+            try
+            {
+                await whep.RestartIceAsync(connection);
+            }
+            catch (Exception ex)
+            {
+                Trace?.Invoke($"The ICE restart failed: {ex.Message}");
+                return false;
+            }
+            while (!_disposed && Environment.TickCount64 - started < RestartTimeout.TotalMilliseconds)
+            {
+                if (Interlocked.Read(ref _lastRtpAt) > started)
+                {
+                    // what was lost meanwhile does not decode: a key frame asked for, rather than of the sender's next
+                    if (_videoTrack != null)
+                        connection.RequestKeyFrame(_videoTrack);
+                    return true;
+                }
+                await Task.Delay(100);
+            }
+            Trace?.Invoke($"The ICE restart did not bring the media back in {RestartTimeout.TotalSeconds} s");
+            return false;
+        }
+
+        /// <summary>
+        /// Of a restart, the ICE of the session restarted first; else, or of one that fails, connects again, once at a time,
+        /// every <see cref="RetryDelay"/> until it is, or until disposed.
+        /// </summary>
+        private void Reconnect(string reason, bool restart)
         {
             if (_disposed || Interlocked.Exchange(ref _reconnecting, 1) == 1)
                 return;
@@ -256,6 +281,11 @@ namespace SharpMediaFoundationInterop.WPF
             {
                 try
                 {
+                    if (restart && await TryRestartIceAsync())
+                    {
+                        Trace?.Invoke("ICE restarted");
+                        return;
+                    }
                     CloseConnection();
                     while (!_disposed)
                     {
@@ -341,7 +371,7 @@ namespace SharpMediaFoundationInterop.WPF
                 return;
             // a report of a sender that has sent nothing yet is of no stream, and not taken: see ChannelState
             foreach (var report in e.SenderReports)
-                _senderClocks.GetOrAdd(report.Ssrc, _ => new ChannelState()).RecordSenderReport(report.NtpTime, report.RtpTimestamp, report.PacketCount);
+                _senderClocks.GetOrAdd(report.SSRC, _ => new ChannelState()).RecordSenderReport(report.NTPTime, report.RTPTimestamp, report.PacketCount);
         }
 
         /// <summary>A packet's time on its sender's clock, of the last report of its source; false of none yet.</summary>
