@@ -102,7 +102,7 @@ namespace SharpMediaFoundationInterop.WPF
                             tcsSetupCompleted.TrySetResult(true);
                         }
                     }
-                    _videoSampleQueue.Enqueue(sample);
+                    EnqueueVideo(videoInfo.VideoCodec, sample);
                 }
                 else if (e.TrackIndex == audioTrackIndex)
                 {
@@ -114,7 +114,7 @@ namespace SharpMediaFoundationInterop.WPF
                         frame.Add(received.Span);
                         frame.Timestamp = time;
                         time = -1;
-                        _audioSampleQueue.Enqueue(frame);
+                        EnqueueAudio(frame);
                     }
                 }
             };

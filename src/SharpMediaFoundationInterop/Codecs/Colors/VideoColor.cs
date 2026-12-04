@@ -83,6 +83,11 @@ namespace SharpMediaFoundationInterop.Codecs
         // their sum
         private readonly float[][] _ofY, _ofCb, _ofCr;
 
+        // of 8 bits shown as they are, a pixel's B, G and R as whole numbers: of each, what one of Y, of Cb and of Cr
+        // adds, and what none does with the half that rounds, of 255 times 2^FixedBits - null of any other color
+        private const int FixedBits = 20;
+        private readonly int[] _fixed;
+
         /// <summary>
         /// The coefficients of the three values, of a shader: of the luma, and of Cb and Cr below 0 and above - of constant
         /// luminance they differ. A value is the sum of each coefficient times its sample, of the range.
@@ -255,6 +260,27 @@ namespace SharpMediaFoundationInterop.Codecs
                     _ofCb[k][code] = (float)((chroma < 0 ? cbBelow[k] : cbAbove[k]) * chroma);
                     _ofCr[k][code] = (float)((chroma < 0 ? crBelow[k] : crAbove[k]) * chroma);
                 }
+            }
+
+            if (IsSrgb && bitDepth == 8)
+            {
+                // the offsets are whole, so a pixel of the whole numbers is exactly what their sum says
+                var whole = new int[12];
+                long most = 0;
+                for (int k = 0; k < 3; k++)
+                {
+                    const double one = 255.0 * (1 << FixedBits);
+                    long ofY = (long)Math.Round(y[k] * LumaScale * one);
+                    long ofCb = (long)Math.Round(cbBelow[k] * ChromaScale * one);
+                    long ofCr = (long)Math.Round(crBelow[k] * ChromaScale * one);
+                    long ofNone = (1 << (FixedBits - 1)) - (long)LumaOffset * ofY - (long)ChromaOffset * (ofCb + ofCr);
+                    most = Math.Max(most, 255 * (Math.Abs(ofY) + Math.Abs(ofCb) + Math.Abs(ofCr)) + Math.Abs(ofNone));
+                    // B first, as a pixel is
+                    int at = (2 - k) * 4;
+                    (whole[at], whole[at + 1], whole[at + 2], whole[at + 3]) = ((int)ofY, (int)ofCb, (int)ofCr, (int)ofNone);
+                }
+                if (most < int.MaxValue)
+                    _fixed = whole;
             }
         }
 
@@ -570,9 +596,15 @@ namespace SharpMediaFoundationInterop.Codecs
             rows.BytesPerPixel = bytesPerPixel;
             rows.Step = (b * targetWidth + a) * bytesPerPixel;
             rows.Mode = mode;
+            // NV12 of 8 bits shown as it is and not turned, as most video is: of whole numbers, many pixels at once
+            rows.Whole = mode == 0 && _fixed != null && format == VideoFrameFormat.NV12 && a == 1 && b == 0;
             try
             {
-                ParallelRows.For(y0, y1, rows);
+                // a small picture of them is done sooner than the pool's threads are woken
+                if (rows.Whole && (long)(x1 - x0) * (y1 - y0) <= SmallPicture)
+                    rows.Run(y0, y1);
+                else
+                    ParallelRows.For(y0, y1, rows);
             }
             finally
             {
@@ -583,6 +615,14 @@ namespace SharpMediaFoundationInterop.Codecs
                 rows.Table = null;
             }
         }
+
+        /// <summary>The pixels of a picture converted by the calling thread alone, where they are of whole numbers.</summary>
+        private const int SmallPicture = 1024 * 576;
+
+        // Compiled optimized at once, not after the runtime has counted its calls: its first, quick compilation of these loops
+        // is hundreds of times slower, and of a machine busy starting many players the optimized one comes late - the
+        // players fall behind meanwhile. 512 is MethodImplOptions.AggressiveOptimization, which .NET Standard 2.0 does not name.
+        private const MethodImplOptions Hot = (MethodImplOptions)512;
 
         /// <summary>The work of <see cref="Convert"/> of the calling thread: one, used for every frame it converts.</summary>
         [ThreadStatic]
@@ -598,6 +638,7 @@ namespace SharpMediaFoundationInterop.Codecs
             public int Stride, Chroma, X0, Columns, Shift, Neutral, TargetWidth, BytesPerPixel, Step, Mode;
             // where a pixel of the frame is shown: x' = A (Left + x) + C (Top + y) + ShiftX, and y' of B, D and ShiftY
             public int A, B, C, D, Left, Top, ShiftX, ShiftY;
+            public bool Whole;
 
             /// <summary>The codes of a row, of the thread converting it: grown to the widest row it has converted.</summary>
             [ThreadStatic]
@@ -609,8 +650,23 @@ namespace SharpMediaFoundationInterop.Codecs
                 return sx >= 0 && sx < width && sy >= 0 && sy < rows;
             }
 
+            [MethodImpl(Hot)]
             protected internal override unsafe void Run(int from, int to)
             {
+                if (Whole)
+                {
+                    fixed (byte* source = Frame)
+                    fixed (byte* output = Target)
+                    {
+                        for (int row = from; row < to; row++)
+                        {
+                            int sx = Left + X0 + ShiftX, sy = D * (Top + row) + ShiftY;
+                            Color.WriteNv12Row(source + (long)row * Stride, source + Chroma + (long)(row / 2) * Stride, X0, Columns,
+                                output + ((long)sy * TargetWidth + sx) * BytesPerPixel, BytesPerPixel);
+                        }
+                    }
+                    return;
+                }
                 var codes = t_codes;
                 if (codes == null || codes.Length < Columns * 3)
                     t_codes = codes = new int[Columns * 3];
@@ -633,6 +689,7 @@ namespace SharpMediaFoundationInterop.Codecs
         /// The codes of a row of a frame, from a column on, as its format lays them out: so many of Y, then as many of Cb,
         /// then of Cr - of monochrome, the neutral chroma.
         /// </summary>
+        [MethodImpl(Hot)]
         private static unsafe void ReadRow(byte* frame, VideoFrameFormat format, int stride, int chroma, int row, int x0, int count,
             int shift, int neutral, int* codes)
         {
@@ -718,6 +775,7 @@ namespace SharpMediaFoundationInterop.Codecs
         /// A row's codes made into pixels, each <paramref name="step"/> bytes on from the one before: of sRGB as they are,
         /// of the table, or exactly.
         /// </summary>
+        [MethodImpl(Hot)]
         private unsafe void WriteRow(int* codes, int count, byte* at, int step, int bytesPerPixel, int mode, ushort* table)
         {
 #if NET8_0_OR_GREATER
@@ -757,6 +815,90 @@ namespace SharpMediaFoundationInterop.Codecs
 
         private static byte ToByte(float value) => (byte)Math.Clamp((int)(value * 255f + 0.5f), 0, 255);
 
+        /// <summary>
+        /// A row of NV12 made into pixels of <see cref="_fixed"/>, one after another: 16 at once on the CPU's vectors, and
+        /// one at a time what is left of the row - and all of it where there are none - of the same numbers, so the same
+        /// pixels. They differ from <see cref="WriteRow"/>'s by one, in few: where the floats' own rounding decides.
+        /// </summary>
+        [MethodImpl(Hot)]
+        private unsafe void WriteNv12Row(byte* luma, byte* chroma, int x, int count, byte* at, int bytesPerPixel)
+        {
+            int[] f = _fixed;
+            int end = x + count;
+#if NET8_0_OR_GREATER
+            if (Vector128.IsHardwareAccelerated && (x & 1) == 0)
+            {
+                Vector128<int> yB = Vector128.Create(f[0]), cbB = Vector128.Create(f[1]), crB = Vector128.Create(f[2]), ofB = Vector128.Create(f[3]);
+                Vector128<int> yG = Vector128.Create(f[4]), cbG = Vector128.Create(f[5]), crG = Vector128.Create(f[6]), ofG = Vector128.Create(f[7]);
+                Vector128<int> yR = Vector128.Create(f[8]), cbR = Vector128.Create(f[9]), crR = Vector128.Create(f[10]), ofR = Vector128.Create(f[11]);
+                var max = Vector128.Create(255);
+                var opaque = Vector128.Create(255 << 24);
+                var low = Vector128.Create((ushort)255);
+                var twice = Vector128.Create(0, 0, 1, 1);
+                var twiceHigh = Vector128.Create(2, 2, 3, 3);
+                var three = Vector128.Create((byte)0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0);
+                // of 3 bytes a pixel 16 are written of each 4 pixels, the last 4 of them over pixels yet to be written: so
+                // never over the row's end, where another thread's row may be
+                int last = end - (bytesPerPixel == 4 ? 16 : 18);
+                for (; x <= last; x += 16)
+                {
+                    var ys = Vector128.Load(luma + x);
+                    var pairs = Vector128.Load(chroma + x).AsUInt16();
+                    var cbs = pairs & low;
+                    var crs = Vector128.ShiftRightLogical(pairs, 8);
+                    var (ysLow, ysHigh) = Vector128.Widen(ys);
+                    for (int half = 0; half < 2; half++)
+                    {
+                        // of 8 pixels: 4 of Cb and Cr, each of two pixels
+                        var cb = (half == 0 ? Vector128.WidenLower(cbs) : Vector128.WidenUpper(cbs)).AsInt32();
+                        var cr = (half == 0 ? Vector128.WidenLower(crs) : Vector128.WidenUpper(crs)).AsInt32();
+                        var chromaB = cb * cbB + cr * crB + ofB;
+                        var chromaG = cb * cbG + cr * crG + ofG;
+                        var chromaR = cb * cbR + cr * crR + ofR;
+                        var (y0, y1) = Vector128.Widen(half == 0 ? ysLow : ysHigh);
+                        for (int four = 0; four < 2; four++)
+                        {
+                            var y = (four == 0 ? y0 : y1).AsInt32();
+                            var of = four == 0 ? twice : twiceHigh;
+                            var blue = Vector128.ShiftRightArithmetic(y * yB + Vector128.Shuffle(chromaB, of), FixedBits);
+                            var green = Vector128.ShiftRightArithmetic(y * yG + Vector128.Shuffle(chromaG, of), FixedBits);
+                            var red = Vector128.ShiftRightArithmetic(y * yR + Vector128.Shuffle(chromaR, of), FixedBits);
+                            blue = Vector128.Min(Vector128.Max(blue, Vector128<int>.Zero), max);
+                            green = Vector128.Min(Vector128.Max(green, Vector128<int>.Zero), max);
+                            red = Vector128.Min(Vector128.Max(red, Vector128<int>.Zero), max);
+                            var pixels = blue | Vector128.ShiftLeft(green, 8) | Vector128.ShiftLeft(red, 16) | opaque;
+                            if (bytesPerPixel == 4)
+                            {
+                                pixels.Store((int*)at);
+                                at += 16;
+                            }
+                            else
+                            {
+                                Vector128.Shuffle(pixels.AsByte(), three).Store(at);
+                                at += 12;
+                            }
+                        }
+                    }
+                }
+            }
+#endif
+            for (; x < end; x++, at += bytesPerPixel)
+            {
+                int y = luma[x], cb = chroma[x & ~1], cr = chroma[x | 1];
+                at[0] = WholeByte(f[0] * y + f[1] * cb + f[2] * cr + f[3]);
+                at[1] = WholeByte(f[4] * y + f[5] * cb + f[6] * cr + f[7]);
+                at[2] = WholeByte(f[8] * y + f[9] * cb + f[10] * cr + f[11]);
+                if (bytesPerPixel == 4)
+                    at[3] = 255;
+            }
+        }
+
+        private static byte WholeByte(int value)
+        {
+            value >>= FixedBits;
+            return (byte)(value < 0 ? 0 : value > 255 ? 255 : value);
+        }
+
 #if NET8_0_OR_GREATER
         /// <summary>
         /// <see cref="_ofY"/>, <see cref="_ofCb"/> and <see cref="_ofCr"/> of each code as one vector: the three values the
@@ -788,6 +930,7 @@ namespace SharpMediaFoundationInterop.Codecs
         /// once, and of the table its four channels. Each lane does what the scalar code does, in its order - the same sums,
         /// the same products, none fused - so the pixels are the same, to the bit.
         /// </summary>
+        [MethodImpl(Hot)]
         private unsafe void WriteRowVector(int* codes, int count, byte* at, int step, int bytesPerPixel, int mode, ushort* table)
         {
             int* ys = codes, cbs = codes + count, crs = codes + 2 * count;

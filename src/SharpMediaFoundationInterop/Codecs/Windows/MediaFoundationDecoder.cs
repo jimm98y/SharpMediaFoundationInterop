@@ -16,8 +16,9 @@ namespace SharpMediaFoundationInterop.Codecs
         public MediaFoundationDecoder(VideoCodec codec, VideoDecoderOptions options)
             : base(codec, Create(codec, options ?? throw new ArgumentNullException(nameof(options))))
         {
+            // as a signed number, VT_I4: the decoders refuse it unsigned, E_INVALIDARG, and decode on a thread of every core
             if (options.Threads > 0)
-                Transform.CodecProperties[CodecApiProperties.DecoderWorkerThreads] = options.Threads;
+                Transform.CodecProperties[CodecApiProperties.DecoderWorkerThreads] = (int)options.Threads;
         }
 
         /// <summary>

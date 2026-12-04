@@ -344,6 +344,137 @@ namespace SharpMediaFoundationInterop.WPF
 
         #endregion // Reading
 
+        #region Backlog
+
+        /// <summary>How much video may wait to be decoded before what waits is let go of for the next key frame.</summary>
+        private static readonly long MaxVideoBacklog = TimeSpan.FromMilliseconds(1500).Ticks;
+
+        /// <summary>How much video may wait of a stream that sends no key frame: let go of then, and the next key frame waited for.</summary>
+        private static readonly long MostVideoBacklog = TimeSpan.FromSeconds(5).Ticks;
+
+        // of frames of no time yet - no sender report has come - their count is gone by, as of 30 a second
+        private const long TicksOfFrameOfNoTime = TimeSpan.TicksPerSecond / 30;
+
+        /// <summary>
+        /// Whether video that waits too long to be decoded is let go of for the next key frame, so that what is shown stays
+        /// near to now: of a decoder, or a screen, slower than the stream. Off, every frame received is decoded, however late.
+        /// </summary>
+        public bool SkipFrames { get; set; }
+
+        private bool _skipToKeyFrame;
+        private long _videoFramesSkipped;
+
+        /// <summary>How many frames received were let go of undecoded: the decoder was not keeping up with the stream.</summary>
+        public long VideoFramesSkipped => Interlocked.Read(ref _videoFramesSkipped);
+
+        /// <summary>
+        /// A frame received, queued for the decoder. A stream is live: of a decoder slower than it, the frames waiting grow
+        /// without end, and what is shown falls as far behind. Of <see cref="SkipFrames"/>, past <see cref="MaxVideoBacklog"/> of them, a key frame
+        /// received takes the place of all that wait before it - the picture goes on from it, that much nearer to now. Called
+        /// of the one thread that receives.
+        /// </summary>
+        protected void EnqueueVideo(string codec, PooledUnits sample)
+        {
+            if (!SkipFrames)
+            {
+                _skipToKeyFrame = false;
+                _videoSampleQueue.Enqueue(sample);
+                return;
+            }
+
+            long backlog = _skipToKeyFrame ? long.MaxValue : VideoBacklog(sample);
+            if (backlog > MaxVideoBacklog)
+            {
+                if (IsKeyFrame(codec, sample.Units))
+                {
+                    SkipQueuedVideo();
+                    _skipToKeyFrame = false;
+                }
+                else if (_skipToKeyFrame || backlog > MostVideoBacklog)
+                {
+                    // no key frame in all that waits: none of it shown that late - a key frame asked for, and waited for
+                    if (!_skipToKeyFrame)
+                    {
+                        SkipQueuedVideo();
+                        _skipToKeyFrame = true;
+                        OnKeyFrameNeeded();
+                    }
+                    Interlocked.Increment(ref _videoFramesSkipped);
+                    Release(ref sample);
+                    return;
+                }
+            }
+            _videoSampleQueue.Enqueue(sample);
+        }
+
+        /// <summary>How much sound may wait to be played before what waits is let go of.</summary>
+        private static readonly long MaxAudioBacklog = TimeSpan.FromMilliseconds(500).Ticks;
+
+        // of frames of no time, their count is gone by, as of 50 a second
+        private const long TicksOfAudioFrameOfNoTime = TimeSpan.TicksPerSecond / 50;
+
+        /// <summary>
+        /// A frame of sound received, queued for the decoder. The device plays no faster than the stream sends: sound that
+        /// waited once - the player held up, as it started or of a machine too busy - would be heard that late from then on,
+        /// and the video, which follows the sound, shown that late with it. Of <see cref="SkipFrames"/>, past
+        /// <see cref="MaxAudioBacklog"/> of it, what waits is let go of: a gap heard once, and the sound near to now again.
+        /// Called of the one thread that receives.
+        /// </summary>
+        protected void EnqueueAudio(PooledUnits sample)
+        {
+            if (SkipFrames && _audioSampleQueue.TryPeek(out var oldest))
+            {
+                long from = oldest.Timestamp;
+                long backlog = from >= 0 && sample.Timestamp >= from ? sample.Timestamp - from : _audioSampleQueue.Count * TicksOfAudioFrameOfNoTime;
+                if (backlog > MaxAudioBacklog)
+                {
+                    while (_audioSampleQueue.TryDequeue(out var skipped))
+                        Release(ref skipped);
+                }
+            }
+            _audioSampleQueue.Enqueue(sample);
+        }
+
+        /// <summary>The decoder is behind and waits for a key frame: of a sender that sends one when asked, asked here.</summary>
+        protected virtual void OnKeyFrameNeeded() { }
+
+        // from the oldest frame waiting to this one, in 100 ns units
+        private long VideoBacklog(PooledUnits sample)
+        {
+            if (!_videoSampleQueue.TryPeek(out var oldest))
+                return 0;
+            long from = oldest.Timestamp;
+            return from >= 0 && sample.Timestamp >= from ? sample.Timestamp - from : _videoSampleQueue.Count * TicksOfFrameOfNoTime;
+        }
+
+        private void SkipQueuedVideo()
+        {
+            while (_videoSampleQueue.TryDequeue(out var skipped))
+            {
+                Interlocked.Increment(ref _videoFramesSkipped);
+                Release(ref skipped);
+            }
+        }
+
+        /// <summary>
+        /// Whether a frame decodes of itself: of H.264 an IDR picture, of H.265 an IRAP; of AV1 and VP9 what says the picture's
+        /// size, a sequence header or a key frame.
+        /// </summary>
+        private static bool IsKeyFrame(string codec, IList<ArraySegment<byte>> units)
+        {
+            if (codec != "H264" && codec != "H265")
+                return TryReadSize(codec, units, out _);
+            foreach (var unit in units)
+            {
+                int type = NalUnitType(codec, unit);
+                if (codec == "H264" ? type == 5 : type >= 16 && type <= 21)
+                    return true;
+            }
+            return false;
+        }
+
+        #endregion // Backlog
+
         #region Timing
 
         /// <summary>The clock of the RTP timestamps of video: 90 kHz, for H.264, H.265, AV1 and VP9 alike.</summary>

@@ -448,8 +448,15 @@ namespace SharpMediaFoundationInterop.WPF
 
                 bool synced = TryGetSenderTime(e.Ssrc, frames.RtpTimestamp, e.Format.ClockRate, out DateTime senderTime);
                 sample.Timestamp = VideoTime(frames.RtpTimestamp, synced, senderTime);
-                _videoSampleQueue.Enqueue(sample);
+                EnqueueVideo(_videoCodec, sample);
             }
+        }
+
+        protected override void OnKeyFrameNeeded()
+        {
+            var connection = _connection;
+            if (connection != null && _videoTrack != null)
+                connection.RequestKeyFrame(_videoTrack);
         }
 
         // the stream's parameter sets, in the order of their types - VPS, SPS, PPS - kept for the decoder drained
@@ -477,7 +484,7 @@ namespace SharpMediaFoundationInterop.WPF
                     frame.Add(unit.Span);
                     frame.Timestamp = time;
                     time = -1;
-                    _audioSampleQueue.Enqueue(frame);
+                    EnqueueAudio(frame);
                 }
             }
         }

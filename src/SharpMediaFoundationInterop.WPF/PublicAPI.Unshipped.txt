@@ -15,3 +15,5 @@ SharpMediaFoundationInterop.WPF.PushVideoSource.TrySetOutputFormat(SharpMediaFou
 SharpMediaFoundationInterop.WPF.PushVideoSource.TryUseDirect3D(SharpMediaFoundationInterop.WPF.Direct3DDevice device) -> bool
 SharpMediaFoundationInterop.WPF.PushVideoSource.VideoInfo.get -> SharpMediaFoundationInterop.WPF.VideoInfo
 SharpMediaFoundationInterop.WPF.PushVideoSource.Width.get -> int
+static SharpMediaFoundationInterop.WPF.GpuMediaControl.SharedSurfaceMaxPixels.get -> int
+static SharpMediaFoundationInterop.WPF.GpuMediaControl.SharedSurfaceMaxPixels.set -> void
