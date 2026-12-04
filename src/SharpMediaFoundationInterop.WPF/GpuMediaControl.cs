@@ -26,6 +26,8 @@ namespace SharpMediaFoundationInterop.WPF
         private D3DImage _d3dImage;
         private D3D11FrameRenderer _renderer;
         private D3D9SharedSurface _surface;
+        // its place in the D3DImage shared with other controls, where it has one: then it has no surface of its own
+        private SharedD3DImage.Place _place;
         // the screen the surface is of: shown on another, it is made again of that one's adapter
         private IntPtr _surfaceMonitor;
         private Int32Rect _dirty;
@@ -34,6 +36,13 @@ namespace SharpMediaFoundationInterop.WPF
 
         /// <summary>The most pixels a spherical view is drawn at: one bigger on the screen is drawn at this, and stretched.</summary>
         public const int MaxViewPixels = 3840 * 2160;
+
+        /// <summary>
+        /// The most pixels of a picture shown through a D3DImage shared with the other controls of its window's screen, which
+        /// WPF shows all at once: what lets a wall of many small pictures be drawn. A bigger picture, one eye's, or a
+        /// spherical view has a D3DImage of its own; 0 for every control to.
+        /// </summary>
+        public static int SharedSurfaceMaxPixels { get; set; } = 1920 * 1080;
 
         protected override bool HasSurface => _hasSurface;
 
@@ -83,6 +92,17 @@ namespace SharpMediaFoundationInterop.WPF
         {
             ReleaseSharedSurface();
             _surfaceMonitor = CurrentMonitor();
+            if (_renderer.IsWholeFrame && (long)_renderer.Width * _renderer.Height <= SharedSurfaceMaxPixels)
+            {
+                _place = SharedD3DImage.TryTake(_surfaceMonitor, _renderer.SharedHandle, _renderer.Width, _renderer.Height);
+                if (_place != null)
+                {
+                    _image.Source = _place.Image;
+                    // what the renderer has drawn already - the control moved to this screen - is shown there
+                    _place.Draw();
+                    return;
+                }
+            }
             _surface = new D3D9SharedSurface(_renderer.SharedHandle, _renderer.Width, _renderer.Height, _surfaceMonitor);
 
             _d3dImage = new D3DImage();
@@ -181,6 +201,13 @@ namespace SharpMediaFoundationInterop.WPF
             else
                 FollowMonitor();
 
+            if (_place != null)
+            {
+                _renderer.Draw(frame);
+                _place.Draw();
+                return;
+            }
+
             var d3dImage = _d3dImage;
             if (d3dImage == null)
                 return;
@@ -237,6 +264,14 @@ namespace SharpMediaFoundationInterop.WPF
 
         private void ReleaseSharedSurface()
         {
+            if (_place != null)
+            {
+                // the place may be another control's next
+                if (_image != null && ReferenceEquals(_image.Source, _place.Image))
+                    _image.Source = null;
+                _place.Release();
+                _place = null;
+            }
             if (_d3dImage != null)
             {
                 _d3dImage.IsFrontBufferAvailableChanged -= D3DImage_IsFrontBufferAvailableChanged;

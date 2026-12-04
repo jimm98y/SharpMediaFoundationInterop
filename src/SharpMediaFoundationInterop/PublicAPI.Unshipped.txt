@@ -1,6 +1,7 @@
 SharpMediaFoundationInterop.Utils.FramePool
 SharpMediaFoundationInterop.Utils.FramePool.Clear() -> void
 SharpMediaFoundationInterop.Utils.FramePool.FramePool(int capacity = 16) -> void
+SharpMediaFoundationInterop.Utils.FramePool.FramePool(int capacity, long maxBytes) -> void
 SharpMediaFoundationInterop.Utils.FramePool.Rent(int size) -> byte[]
 SharpMediaFoundationInterop.Utils.FramePool.Return(byte[] array) -> void
 SharpMediaFoundationInterop.Utils.FrameQueue<T>

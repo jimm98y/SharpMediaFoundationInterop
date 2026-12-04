@@ -93,6 +93,7 @@ namespace SharpMediaFoundationInterop.WPF
         /// -1 until a frame of a time is read.
         /// </summary>
         private long _audioOutTime = -1;
+        private static readonly long AudioTimeGap = TimeSpan.FromMilliseconds(250).Ticks;
 
         public virtual byte[] GetAudioSample(out long timestamp)
         {
@@ -142,7 +143,9 @@ namespace SharpMediaFoundationInterop.WPF
             IList<ArraySegment<byte>> frame;
             while (_audioRenderQueue.Count == 0 && (frame = ReadNextAudio(out long frameTime)) != null)
             {
-                if (_audioOutTime < 0 && frameTime >= 0)
+                // A time far from where the frames' lengths have got to is a gap in the sound - a live source let go of what
+                // waited too long - and the times go on from it: the decoder's delay, of a frame or two, is well within.
+                if (frameTime >= 0 && (_audioOutTime < 0 || Math.Abs(frameTime - _audioOutTime) > AudioTimeGap))
                     _audioOutTime = frameTime;
 
                 if (_audioDecoder.ProcessInput(frame[0], 0))
@@ -999,6 +1002,17 @@ namespace SharpMediaFoundationInterop.WPF
         /// </summary>
         protected virtual IMediaVideoTransform CreateCustomVideoDecoder(VideoInfo info) => null;
 
+        /// <summary>
+        /// The threads a decoder of the CPU decodes on: of a small picture one, of one up to 1280 by 720 two, else 0 - as
+        /// many as the decoder takes, one of each core. A small picture is decoded in time by one, and a wall of them
+        /// - each decoder with a thread of every core, hundreds for the cores to go round - falls behind for it.
+        /// </summary>
+        private static uint DecoderThreads(VideoInfo info)
+        {
+            long pixels = (long)info.OriginalWidth * info.OriginalHeight;
+            return pixels <= 640 * 480 ? 1u : pixels <= 1280 * 720 ? 2u : 0u;
+        }
+
         protected virtual void CreateVideoDecoder(VideoInfo info)
         {
             // decoders must be created on the same thread as the samples
@@ -1018,6 +1032,7 @@ namespace SharpMediaFoundationInterop.WPF
                     FpsDenom = info.FpsDenom,
                     LowLatency = _isLowLatency,
                     OutputFormat = info.FrameFormat,
+                    Threads = DecoderThreads(info),
                 });
                 InitializeVideoDecoder(info);
             }

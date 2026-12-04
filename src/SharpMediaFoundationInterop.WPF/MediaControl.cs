@@ -45,7 +45,36 @@ namespace SharpMediaFoundationInterop.WPF
 
         protected override void ReleaseSurface()
         {
+            _locked = false;
             _canvas = null;
+        }
+
+        // whether BeginPresent holds the bitmap's lock, for Present
+        private bool _locked;
+
+        /// <summary>
+        /// A live frame is not waited with for WPF's render thread to have taken the one before it: of a wall of players
+        /// that thread is behind, and waiting for it at each of them is most of what the UI's thread would do. The frame
+        /// stays queued, and it - or a newer one due by then - is shown at the next pass.
+        /// </summary>
+        private protected override bool BeginPresent()
+        {
+            var canvas = _canvas;
+            if (canvas == null || !IsLivePlaying)
+                return true;
+            if (!canvas.TryLock(new Duration(System.TimeSpan.Zero)))
+                return false;
+            _locked = true;
+            return true;
+        }
+
+        private protected override void CancelPresent()
+        {
+            if (_locked)
+            {
+                _locked = false;
+                _canvas.Unlock();
+            }
         }
 
         protected override void Present(object frame, VideoInfo videoInfo)
@@ -62,14 +91,21 @@ namespace SharpMediaFoundationInterop.WPF
                 rect = new Int32Rect((int)x, (int)y, (int)width, (int)height);
             }
             if (!rect.Equals(_sourceRect))
+            {
+                CancelPresent(); // the lock is of the bitmap that goes
                 CreateCanvas(videoInfo, rect);
+            }
 
             var canvas = _canvas;
             int bytesPerPixel = videoInfo.PixelFormat == PixelFormat.BGRA32 ? 4 : 3;
             int frameStride = (int)videoInfo.ShownWidth * bytesPerPixel;
             int rowBytes = rect.Width * bytesPerPixel;
 
-            canvas.Lock();
+            // locked by BeginPresent, of a live frame; any other is waited with: it is what was sought to
+            if (_locked)
+                _locked = false; // BeginPresent's
+            else
+                canvas.Lock();
             if (rowBytes == frameStride && canvas.BackBufferStride == frameStride)
             {
                 // the whole width: the rows at once

@@ -222,6 +222,13 @@ namespace SharpMediaFoundationInterop.WPF
             if (sender != null)
             {
                 sender._isMute = (bool)e.NewValue;
+
+                // a live source's sound is not played muted - see DecodeAudioPass: heard again, it starts anew, and its clock
+                if (!sender._isMute && sender.SeekableSource == null)
+                {
+                    sender._audioReset = true;
+                    sender._audioWake.Set();
+                }
             }
         }
 
@@ -799,10 +806,47 @@ namespace SharpMediaFoundationInterop.WPF
             if (hook == _renderingHooked)
                 return;
             _renderingHooked = hook;
+            var drawing = t_drawing ??= new List<MediaControlBase>();
             if (hook)
-                CompositionTarget.Rendering += CompositionTarget_Rendering;
+            {
+                drawing.Add(this);
+                if (drawing.Count == 1)
+                    CompositionTarget.Rendering += AllRendering;
+            }
             else
-                CompositionTarget.Rendering -= CompositionTarget_Rendering;
+            {
+                drawing.Remove(this);
+                if (drawing.Count == 0)
+                    CompositionTarget.Rendering -= AllRendering;
+            }
+            t_drawingNow = null;
+        }
+
+        // the controls of this thread that draw at each frame WPF renders, and the same as they are gone through
+        [ThreadStatic]
+        private static List<MediaControlBase> t_drawing;
+        [ThreadStatic]
+        private static MediaControlBase[] t_drawingNow;
+
+        /// <summary>Called once every control of the thread has drawn its frame of a tick: what is shown of them all at once.</summary>
+        [ThreadStatic]
+        internal static Action t_allDrawn;
+
+        /// <summary>One handler of all the thread's controls, each drawing in turn, and then what follows them all.</summary>
+        private static void AllRendering(object sender, EventArgs e)
+        {
+            try
+            {
+                foreach (var control in t_drawingNow ??= t_drawing.ToArray())
+                {
+                    if (control._renderingHooked)
+                        control.CompositionTarget_Rendering(sender, e);
+                }
+            }
+            finally
+            {
+                t_allDrawn?.Invoke();
+            }
         }
 
         public override void OnApplyTemplate()
@@ -863,6 +907,9 @@ namespace SharpMediaFoundationInterop.WPF
         private bool _updatingSlider;
 
         private ISeekableVideoSource SeekableSource => _source is ISeekableVideoSource seekable && seekable.CanSeek ? seekable : null;
+
+        /// <summary>Whether what plays is live and not paused: its frames follow one another, and one not shown is made up for by the next.</summary>
+        private protected bool IsLivePlaying => SeekableSource == null && !_paused;
 
         /// <summary>Plays forwards, at 1x - from the start again, where the video had come to its end.</summary>
         public void Play()
@@ -1443,18 +1490,74 @@ namespace SharpMediaFoundationInterop.WPF
             if (IsHalted || _rate != 1 || _audioHold)
                 return -1;
 
+            var waveOut = _waveOut;
+            if (waveOut == null || waveOut.QueuedFrames <= 0)
+                return -1;
+
+            // What the sound's thread last read of the device, and the time since: the UI thread does not ask the device -
+            // a call into the system's mixer, under the lock the sound is queued under, of each control at each frame.
+            long time, at;
+            int version;
+            do
+            {
+                version = Volatile.Read(ref _audioClockVersion);
+                time = Volatile.Read(ref _audioClockTime);
+                at = Volatile.Read(ref _audioClockAt);
+            }
+            while ((version & 1) != 0 || version != Volatile.Read(ref _audioClockVersion));
+
+            long since = Stopwatch.GetTimestamp() - at;
+            if (time < 0 || since > AudioClockStale)
+                return -1;
+            return time + since * TimeSpan.TicksPerSecond / Stopwatch.Frequency;
+        }
+
+        // The sound's clock as the sound's thread read it, and when, by the stopwatch's timestamp: -1 where there is none.
+        // Written under _waveSync, the version odd meanwhile, and read without it.
+        private long _audioClockTime = -1;
+        private long _audioClockAt;
+        private int _audioClockVersion;
+        private long _audioClockRead;
+        private static readonly long AudioClockInterval = Stopwatch.Frequency * 15 / 1000;
+        private static readonly long AudioClockStale = Stopwatch.Frequency / 10;
+        private static readonly long AudioClockGap = TimeSpan.FromMilliseconds(200).Ticks;
+
+        /// <summary>Under _waveSync: the sound's clock as it is now, for <see cref="AudioClock"/>.</summary>
+        private void SetAudioClock(long time)
+        {
+            Interlocked.Increment(ref _audioClockVersion);
+            Volatile.Write(ref _audioClockTime, time);
+            Volatile.Write(ref _audioClockAt, Stopwatch.GetTimestamp());
+            Interlocked.Increment(ref _audioClockVersion);
+        }
+
+        /// <summary>
+        /// Of the sound's thread, every <see cref="AudioClockInterval"/>: the time of the sound the device is playing, read
+        /// of the device's position. Between two readings the sound plays on at its rate, which is what is counted.
+        /// </summary>
+        private void ReadAudioClock()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (now - _audioClockRead < AudioClockInterval)
+                return;
+            _audioClockRead = now;
+
             lock (_waveSync)
             {
-                if (_waveOut == null || _audioClockStart < 0 || _audioBytesPerSecond <= 0 || _waveOut.QueuedFrames <= 0)
-                    return -1;
-                try
+                long time = -1;
+                if (_waveOut != null && _audioClockStart >= 0 && _audioBytesPerSecond > 0 && _waveOut.QueuedFrames > 0)
                 {
-                    return _audioClockStart + _waveOut.GetPosition() * TimeSpan.TicksPerSecond / _audioBytesPerSecond;
+                    try
+                    {
+                        time = _audioClockStart + _waveOut.GetPosition() * TimeSpan.TicksPerSecond / _audioBytesPerSecond;
+                    }
+                    catch (Exception)
+                    {
+                        // a device that does not tell its position in bytes
+                    }
                 }
-                catch (Exception)
-                {
-                    return -1; // a device that does not tell its position in bytes
-                }
+                if (time >= 0 || Volatile.Read(ref _audioClockTime) >= 0)
+                    SetAudioClock(time);
             }
         }
 
@@ -1737,6 +1840,16 @@ namespace SharpMediaFoundationInterop.WPF
         protected abstract void Present(object frame, VideoInfo videoInfo);
 
         /// <summary>
+        /// Whether a frame can be drawn now, asked before one is taken to <see cref="Present"/>: where not, the frame stays
+        /// queued for the next pass. What it took to say so - a lock - is <see cref="Present"/>'s, or given back by
+        /// <see cref="CancelPresent"/> where there is no frame after all.
+        /// </summary>
+        private protected virtual bool BeginPresent() => true;
+
+        /// <summary>No frame is presented after <see cref="BeginPresent"/> said one could be.</summary>
+        private protected virtual void CancelPresent() { }
+
+        /// <summary>
         /// The source, before it is initialized: where the control would rather have frames of another format than the
         /// source's own, it asks for it here.
         /// </summary>
@@ -1853,8 +1966,14 @@ namespace SharpMediaFoundationInterop.WPF
                 if (Log.InfoEnabled) Log.Info($"Video {next.Timestamp / (double)TimeSpan.TicksPerSecond}, clock {clock / (double)TimeSpan.TicksPerSecond}");
             }
 
-            if (!_videoOut.TryDequeue(out next))
+            // a surface that cannot be drawn on now: the frame waits for the next pass, and is not let go of unshown
+            if (!BeginPresent())
                 return;
+            if (!_videoOut.TryDequeue(out next))
+            {
+                CancelPresent();
+                return;
+            }
 
             // Live, a frame with a frame behind it that is due too is late: it is let go of, and the newer shown - the
             // newest of a screen captured faster than it is drawn. A frame not yet due behind it, as a decoder hands a
@@ -1885,6 +2004,7 @@ namespace SharpMediaFoundationInterop.WPF
             var videoInfo = _source.VideoInfo;
             if(videoInfo == null)
             {
+                CancelPresent();
                 _source.ReturnVideoFrame(decoded);
                 return;
             }
@@ -2060,6 +2180,7 @@ namespace SharpMediaFoundationInterop.WPF
                     if (Log.ErrorEnabled) Log.Error(ex.Message, ex);
                 }
 
+                ReadAudioClock();
                 if (!worked)
                     _audioWake.WaitOne(IdleWait);
             }
@@ -2143,6 +2264,7 @@ namespace SharpMediaFoundationInterop.WPF
                     {
                         _waveOut.Reset();
                         _audioClockStart = -1;
+                        SetAudioClock(-1);
                         _audioBytesQueued = 0;
                         if (IsHalted)
                             _waveOut.Pause();
@@ -2157,12 +2279,16 @@ namespace SharpMediaFoundationInterop.WPF
             if (_audioHold && ((_source as IVideoSource)?.VideoInfo == null || SeekableSource == null || ReferenceEquals(_soundOnlySource, _source)))
                 _audioHold = false;
 
-            // as much sound as the queue is short of, or, live and paused, whatever comes, to let go of
+            // As much sound as the queue is short of, or, live and paused, whatever comes, to let go of. Live and muted, it is
+            // let go of too, rather than played as silence: the device has nothing queued then, the video goes by its own
+            // clock, and the UI thread does not ask a device of each control its position at every frame - of a wall of
+            // muted cameras, most of what that thread did.
             bool live = SeekableSource == null;
+            bool unheard = live && (_paused || _isMute);
             bool worked = false;
-            while (_waveOut != null && !_audioHold && (IsAudioQueueShort() || (live && _paused)))
+            while (_waveOut != null && !_audioHold && (IsAudioQueueShort() || unheard))
             {
-                if (!DecodeAudio(audioSource, drop: live && _paused, out bool queued))
+                if (!DecodeAudio(audioSource, drop: unheard, out bool queued))
                 {
                     UninitializeAudio(audioSource);
                     return false;
@@ -2218,6 +2344,7 @@ namespace SharpMediaFoundationInterop.WPF
                     this._waveOut.Initialize();
                     this._audioClockStart = -1;
                     this._audioBytesQueued = 0;
+                    SetAudioClock(-1);
                     this._audioBytesPerSecond = (long)audioInfo.SampleRate * channels * audioInfo.BitsPerSample / 8;
                     // a buffer played is room for the next
                     this._waveOut.OnPlaybackCompleted += (s, e) => _audioWake.Set();
@@ -2248,6 +2375,7 @@ namespace SharpMediaFoundationInterop.WPF
                 this._waveOut = null;
                 this._ambisonics = null;
                 this._audioClockStart = -1;
+                SetAudioClock(-1);
                 ShowSoundField(null, false);
             }
 
@@ -2331,8 +2459,14 @@ namespace SharpMediaFoundationInterop.WPF
                             if (_waveOut != null)
                             {
                                 // the first frame of a time since the device was reset, after what was queued before it
-                                if (_audioClockStart < 0 && timestamp >= 0 && _audioBytesPerSecond > 0)
-                                    _audioClockStart = timestamp - _audioBytesQueued * TimeSpan.TicksPerSecond / _audioBytesPerSecond;
+                                // and of a live source, a frame whose time is not where the bytes queued have got to: sound
+                                // was let go of, or lost, and the clock goes on from this frame's time
+                                if (timestamp >= 0 && _audioBytesPerSecond > 0)
+                                {
+                                    long start = timestamp - _audioBytesQueued * TimeSpan.TicksPerSecond / _audioBytesPerSecond;
+                                    if (_audioClockStart < 0 || (SeekableSource == null && Math.Abs(start - _audioClockStart) > AudioClockGap))
+                                        _audioClockStart = start;
+                                }
                                 _waveOut.Enqueue(played, (uint)playedLength);
                                 _audioBytesQueued += playedLength;
                             }
