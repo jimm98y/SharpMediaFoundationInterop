@@ -79,6 +79,8 @@ D3D11_VIEWPORT
 IMMDeviceEnumerator
 MMDeviceEnumerator
 IAudioClient
+IAudioRenderClient
+IAudioClock
 CoTaskMemFree
 IPropertyStore
 PKEY_AudioEndpoint_FormFactor

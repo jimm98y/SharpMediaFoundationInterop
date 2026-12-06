@@ -188,7 +188,12 @@ namespace SharpMediaFoundationInterop
         public static IAudioOutput CreateAudioOutput(uint sampleRate, uint channels, uint bitsPerSample, MediaDevice device = null, uint channelMask = 0)
         {
             if (IsSupported)
+            {
+                // of the default output, WASAPI's: waveOut's calls, of many outputs, wait for one another
+                if (device == null && WasapiOutput.TryCreate(sampleRate, channels, bitsPerSample, channelMask) is { } wasapi)
+                    return wasapi;
                 return new WaveOut(device == null ? WaveOut.WAVE_MAPPER : uint.Parse(device.Id), sampleRate, channels, bitsPerSample, channelMask);
+            }
 #if NETCOREAPP
             if (IsMacOS || IsIOS)
                 return new AudioQueueOutput(device?.Id, sampleRate, channels, bitsPerSample);

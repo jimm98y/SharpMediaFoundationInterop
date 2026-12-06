@@ -1518,8 +1518,8 @@ namespace SharpMediaFoundationInterop.WPF
         private long _audioClockAt;
         private int _audioClockVersion;
         private long _audioClockRead;
-        private static readonly long AudioClockInterval = Stopwatch.Frequency * 15 / 1000;
-        private static readonly long AudioClockStale = Stopwatch.Frequency / 10;
+        private static readonly long AudioClockInterval = Stopwatch.Frequency * 50 / 1000;
+        private static readonly long AudioClockStale = Stopwatch.Frequency / 4;
         private static readonly long AudioClockGap = TimeSpan.FromMilliseconds(200).Ticks;
 
         /// <summary>Under _waveSync: the sound's clock as it is now, for <see cref="AudioClock"/>.</summary>
@@ -1545,7 +1545,7 @@ namespace SharpMediaFoundationInterop.WPF
             lock (_waveSync)
             {
                 long time = -1;
-                if (_waveOut != null && _audioClockStart >= 0 && _audioBytesPerSecond > 0 && _waveOut.QueuedFrames > 0)
+                if (_waveOut != null && !_audioCushioning && _audioClockStart >= 0 && _audioBytesPerSecond > 0 && _waveOut.QueuedFrames > 0)
                 {
                     try
                     {
@@ -2263,6 +2263,8 @@ namespace SharpMediaFoundationInterop.WPF
                     if (_waveOut != null)
                     {
                         _waveOut.Reset();
+                        _audioCushioning = false;
+                        _audioCushioned = false;
                         _audioClockStart = -1;
                         SetAudioClock(-1);
                         _audioBytesQueued = 0;
@@ -2290,6 +2292,7 @@ namespace SharpMediaFoundationInterop.WPF
             {
                 if (!DecodeAudio(audioSource, drop: unheard, out bool queued))
                 {
+                    _audioBatchLength = 0;
                     UninitializeAudio(audioSource);
                     return false;
                 }
@@ -2297,6 +2300,9 @@ namespace SharpMediaFoundationInterop.WPF
                     break; // none ready yet
                 worked = true;
             }
+            FlushAudioBatch();
+            if (live && !unheard)
+                CushionLiveAudio();
 
             // Of sound alone, its end is the end, as a video's last frame is: once all of it has played.
             if (ReferenceEquals(_soundOnlySource, _source) && SeekableSource is { } seekable && _source is MediaSourceBase source &&
@@ -2342,6 +2348,8 @@ namespace SharpMediaFoundationInterop.WPF
                     this._waveOut = MediaDevices.CreateAudioOutput(audioInfo.SampleRate, channels, audioInfo.BitsPerSample,
                         channelMask: ambisonics == null && !monoToStereo ? audioInfo.ChannelMask : 0);
                     this._waveOut.Initialize();
+                    this._audioCushioning = false;
+                    this._audioCushioned = false;
                     this._audioClockStart = -1;
                     this._audioBytesQueued = 0;
                     SetAudioClock(-1);
@@ -2396,6 +2404,85 @@ namespace SharpMediaFoundationInterop.WPF
         {
             int frames = _audioFrameTime > 0 ? (int)Math.Clamp(AudioQueueTime / _audioFrameTime, 2, 100) : 5;
             return _waveOut.QueuedFrames < frames;
+        }
+
+        /// <summary>
+        /// Of live sound, what is queued before the device plays - at the start, and again once it has played all there
+        /// was: a stream's sound comes a packet at a time, tens of milliseconds of it, and now and then late. Played as it
+        /// comes, each packet late is heard as a gap; played from a cushion, it is not - and the sound, and the video that
+        /// follows it, are as much later. Each time the device plays all there was the cushion is doubled, up to
+        /// <see cref="MaxLiveAudioCushion"/>: a machine, or a network, that holds the sound up longer gets the delay it needs,
+        /// and one that does not keeps the short one.
+        /// </summary>
+        private static readonly long LiveAudioCushion = TimeSpan.FromMilliseconds(120).Ticks;
+        private static readonly long MaxLiveAudioCushion = TimeSpan.FromMilliseconds(480).Ticks;
+
+        // Whether the device is held, live sound queued until there is the cushion's worth - and how much was queued then;
+        // the cushion as it is now, and whether sound has played since the device was made or reset.
+        private bool _audioCushioning;
+        private long _audioCushionFrom;
+        private long _audioCushion = LiveAudioCushion;
+        private bool _audioCushioned;
+
+        /// <summary>Of the sound's thread, live sound heard: the device held where it has nothing to play, until the cushion is queued.</summary>
+        private void CushionLiveAudio()
+        {
+            lock (_waveSync)
+            {
+                if (_waveOut == null || _audioBytesPerSecond <= 0)
+                    return;
+                if (!_audioCushioning)
+                {
+                    if (_waveOut.QueuedFrames > 0)
+                        return;
+                    // played out, not started: the cushion was too short for how late the sound came
+                    if (_audioCushioned)
+                        _audioCushion = Math.Min(_audioCushion * 2, MaxLiveAudioCushion);
+                    _audioCushioning = true;
+                    _audioCushionFrom = _audioBytesQueued;
+                    _waveOut.Pause();
+                    SetAudioClock(-1);
+                }
+                else if ((_audioBytesQueued - _audioCushionFrom) * TimeSpan.TicksPerSecond >= _audioCushion * _audioBytesPerSecond)
+                {
+                    _audioCushioning = false;
+                    _audioCushioned = true;
+                    if (!IsHalted)
+                        _waveOut.Resume();
+                }
+            }
+        }
+
+        // Live sound that waited together - a stream's packets come several at once - is handed to the device as one buffer.
+        // The system takes the calls of all a process's devices one at a time: of a wall of players each handing over 50
+        // frames a second, a call waits for the others' longer than a frame lasts, and the sound breaks up.
+        private byte[] _audioBatch;
+        private int _audioBatchLength;
+
+        /// <summary>Under _waveSync, of the sound's thread: live sound kept to queue with what else is ready, a tenth of a second at the most.</summary>
+        private void BatchAudio(byte[] played, int length)
+        {
+            if (_audioBatchLength > 0 && _audioBatchLength + length > _audioBytesPerSecond / 10)
+            {
+                _waveOut.Enqueue(_audioBatch, (uint)_audioBatchLength);
+                _audioBatchLength = 0;
+            }
+            if (_audioBatch == null || _audioBatch.Length < _audioBatchLength + length)
+                Array.Resize(ref _audioBatch, Math.Max(_audioBatchLength + length, (int)(_audioBytesPerSecond / 10)));
+            Buffer.BlockCopy(played, 0, _audioBatch, _audioBatchLength, length);
+            _audioBatchLength += length;
+        }
+
+        /// <summary>Of the sound's thread, once no more is ready: what <see cref="BatchAudio"/> kept, queued.</summary>
+        private void FlushAudioBatch()
+        {
+            if (_audioBatchLength == 0)
+                return;
+            lock (_waveSync)
+            {
+                _waveOut?.Enqueue(_audioBatch, (uint)_audioBatchLength);
+                _audioBatchLength = 0;
+            }
         }
 
         /// <param name="drop">Whether to let the sound go rather than play it: live, and paused.</param>
@@ -2467,7 +2554,10 @@ namespace SharpMediaFoundationInterop.WPF
                                     if (_audioClockStart < 0 || (SeekableSource == null && Math.Abs(start - _audioClockStart) > AudioClockGap))
                                         _audioClockStart = start;
                                 }
-                                _waveOut.Enqueue(played, (uint)playedLength);
+                                if (SeekableSource == null)
+                                    BatchAudio(played, playedLength);
+                                else
+                                    _waveOut.Enqueue(played, (uint)playedLength);
                                 _audioBytesQueued += playedLength;
                             }
                         }
