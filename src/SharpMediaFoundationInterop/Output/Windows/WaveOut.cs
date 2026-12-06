@@ -100,26 +100,7 @@ namespace SharpMediaFoundationInterop.Output
 
             _callback = DoneCallback;
 
-            // Of more than two channels, or more than 16 bits, WAVEFORMATEXTENSIBLE: which speaker each channel is for - the
-            // channels in WAVE's order, as Windows' decoders hand them out - and the bits that are of the samples. Without
-            // it the device takes no more than stereo of 16 bits; with it, Windows plays 5.1 on 5.1 speakers, and mixes
-            // it down to what the speakers are.
-            var format = new WaveFormatExtensible
-            {
-                wFormatTag = channels > 2 || bitsPerSample > 16 ? WAVE_FORMAT_EXTENSIBLE : WAVE_FORMAT_PCM,
-                nChannels = (ushort)channels,
-                nSamplesPerSec = samplesPerSecond,
-                nAvgBytesPerSec = samplesPerSecond * (bitsPerSample / 8) * channels,
-                nBlockAlign = (ushort)(channels * (bitsPerSample / 8)),
-                wBitsPerSample = (ushort)bitsPerSample,
-            };
-            if (format.wFormatTag == WAVE_FORMAT_EXTENSIBLE)
-            {
-                format.cbSize = 22;
-                format.wValidBitsPerSample = (ushort)bitsPerSample;
-                format.dwChannelMask = ChannelMaskOfChannels != 0 ? ChannelMaskOfChannels : ChannelMask(channels);
-                format.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
-            }
+            var format = Format(samplesPerSecond, channels, bitsPerSample, ChannelMaskOfChannels);
 
             // a device refused leaves no handle: none is kept, and nothing is played - not a handle of whatever was there
             HWAVEOUT device = default;
@@ -141,9 +122,36 @@ namespace SharpMediaFoundationInterop.Output
         private const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
         private static readonly Guid KSDATAFORMAT_SUBTYPE_PCM = new Guid("00000001-0000-0010-8000-00aa00389b71");
 
+        /// <summary>
+        /// The format of PCM: of more than two channels, or more than 16 bits, WAVEFORMATEXTENSIBLE - which speaker each
+        /// channel is for, the channels in WAVE's order, as Windows' decoders hand them out, and the bits that are of the
+        /// samples. Without it a device takes no more than stereo of 16 bits; with it, Windows plays 5.1 on 5.1 speakers,
+        /// and mixes it down to what the speakers are. Of a <paramref name="channelMask"/> of 0, <see cref="ChannelMask"/>'s.
+        /// </summary>
+        internal static WaveFormatExtensible Format(uint samplesPerSecond, uint channels, uint bitsPerSample, uint channelMask)
+        {
+            var format = new WaveFormatExtensible
+            {
+                wFormatTag = channels > 2 || bitsPerSample > 16 ? WAVE_FORMAT_EXTENSIBLE : WAVE_FORMAT_PCM,
+                nChannels = (ushort)channels,
+                nSamplesPerSec = samplesPerSecond,
+                nAvgBytesPerSec = samplesPerSecond * (bitsPerSample / 8) * channels,
+                nBlockAlign = (ushort)(channels * (bitsPerSample / 8)),
+                wBitsPerSample = (ushort)bitsPerSample,
+            };
+            if (format.wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+            {
+                format.cbSize = 22;
+                format.wValidBitsPerSample = (ushort)bitsPerSample;
+                format.dwChannelMask = channelMask != 0 ? channelMask : ChannelMask(channels);
+                format.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+            }
+            return format;
+        }
+
         /// <summary>WAVEFORMATEX, then what WAVE_FORMAT_EXTENSIBLE adds: the valid bits, the speakers, the subformat.</summary>
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct WaveFormatExtensible
+        internal struct WaveFormatExtensible
         {
             public ushort wFormatTag;
             public ushort nChannels;
