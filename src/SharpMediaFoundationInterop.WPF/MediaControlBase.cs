@@ -2288,7 +2288,8 @@ namespace SharpMediaFoundationInterop.WPF
             bool live = SeekableSource == null;
             bool unheard = live && (_paused || _isMute);
             bool worked = false;
-            while (_waveOut != null && !_audioHold && (IsAudioQueueShort() || unheard))
+            // the cushion is queued whatever the queue holds: of sound that comes a frame at a time the queue is full short of it
+            while (_waveOut != null && !_audioHold && (IsAudioQueueShort() || unheard || _audioCushioning))
             {
                 if (!DecodeAudio(audioSource, drop: unheard, out bool queued))
                 {
