@@ -5,7 +5,7 @@ using System.Runtime.Versioning;
 namespace SharpMediaFoundationInterop.Codecs
 {
     /// <summary>
-    /// An encoder of Media Foundation's, of H.264, H.265, VP9 or AV1: the H264Encoder, H265Encoder and so on of the codec,
+    /// An encoder of Media Foundation's, of H.264, H.265, VP8, VP9 or AV1: the H264Encoder, H265Encoder and so on of the codec,
     /// made for the <see cref="VideoEncoderOptions"/>, which go to it as ICodecAPI properties. NV12 in.
     /// </summary>
     [SupportedOSPlatform("windows10.0.17763.0")]
@@ -62,7 +62,7 @@ namespace SharpMediaFoundationInterop.Codecs
         /// <summary>Whether there is an encoder of the codec here; whether it is installed shows as it is initialized.</summary>
         public static bool Supports(VideoCodec codec) => codec switch
         {
-            VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP9 or VideoCodec.AV1 => true,
+            VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP8 or VideoCodec.VP9 or VideoCodec.AV1 => true,
             _ => false
         };
 
@@ -86,6 +86,7 @@ namespace SharpMediaFoundationInterop.Codecs
         {
             VideoCodec.H264 => new H264Encoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.Bitrate),
             VideoCodec.H265 => new H265Encoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.Bitrate),
+            VideoCodec.VP8 => new VP8Encoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.Bitrate),
             VideoCodec.VP9 => new VP9Encoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.Bitrate),
             VideoCodec.AV1 => new AV1Encoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.Bitrate),
             _ => throw new NotSupportedException($"No Media Foundation encoder of {codec}")

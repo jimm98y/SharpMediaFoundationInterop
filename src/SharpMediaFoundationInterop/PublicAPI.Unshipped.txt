@@ -1,3 +1,5 @@
+SharpMediaFoundationInterop.Codecs.VideoCodec.VP8 = 9 -> SharpMediaFoundationInterop.Codecs.VideoCodec
+static readonly SharpMediaFoundationInterop.Codecs.MediaFormats.VP80 -> System.Guid
 SharpMediaFoundationInterop.Utils.FramePool
 SharpMediaFoundationInterop.Utils.FramePool.Clear() -> void
 SharpMediaFoundationInterop.Utils.FramePool.FramePool(int capacity = 16) -> void

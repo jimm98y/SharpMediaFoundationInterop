@@ -22,12 +22,12 @@ namespace SharpMediaFoundationInterop.Codecs
         }
 
         /// <summary>
-        /// Whether there is a decoder of the codec here. Of VP9 and AV1, Windows' own come with extensions from the Store,
+        /// Whether there is a decoder of the codec here. Of VP8, VP9 and AV1, Windows' own come with extensions from the Store,
         /// so whether one is installed shows only as one is initialized: it throws <see cref="NotSupportedException"/>.
         /// </summary>
         public static bool Supports(VideoCodec codec) => codec switch
         {
-            VideoCodec.H262 or VideoCodec.H263 or VideoCodec.Mpeg4 or VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP9 or VideoCodec.AV1 or VideoCodec.Mjpeg => true,
+            VideoCodec.H262 or VideoCodec.H263 or VideoCodec.Mpeg4 or VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP8 or VideoCodec.VP9 or VideoCodec.AV1 or VideoCodec.Mjpeg => true,
             _ => false
         };
 
@@ -41,6 +41,7 @@ namespace SharpMediaFoundationInterop.Codecs
             VideoCodec.Mpeg4 => Mpeg4Decoder.MPEG4_RES_MULTIPLE,
             VideoCodec.H264 => H264Decoder.H264_RES_MULTIPLE,
             VideoCodec.H265 => H265Decoder.H265_RES_MULTIPLE,
+            VideoCodec.VP8 => VP8Decoder.VP8_RES_MULTIPLE,
             VideoCodec.VP9 => VP9Decoder.VP9_RES_MULTIPLE,
             VideoCodec.AV1 => AV1Decoder.AV1_RES_MULTIPLE,
             VideoCodec.Mjpeg => MjpegDecoder.MJPEG_RES_MULTIPLE,
@@ -74,6 +75,7 @@ namespace SharpMediaFoundationInterop.Codecs
             VideoCodec.Mpeg4 => new Mpeg4Decoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.LowLatency),
             VideoCodec.H264 => new H264Decoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.LowLatency),
             VideoCodec.H265 => new H265Decoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.LowLatency, o.OutputFormat),
+            VideoCodec.VP8 => new VP8Decoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.LowLatency),
             VideoCodec.VP9 => new VP9Decoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.LowLatency),
             VideoCodec.AV1 => new AV1Decoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.LowLatency, o.OutputFormat),
             VideoCodec.Mjpeg => new MjpegDecoder(o.Width, o.Height, o.FpsNom, o.FpsDenom, o.OutputFormat),

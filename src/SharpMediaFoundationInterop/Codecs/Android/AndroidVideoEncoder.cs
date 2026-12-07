@@ -9,10 +9,10 @@ using static SharpMediaFoundationInterop.Utils.MediaNdk;
 namespace SharpMediaFoundationInterop.Codecs
 {
     /// <summary>
-    /// An encoder of Android's, of MediaCodec through the NDK, of H.264, H.265, VP9 or AV1 - where the device has one -
+    /// An encoder of Android's, of MediaCodec through the NDK, of H.264, H.265, VP8, VP9 or AV1 - where the device has one -
     /// made for the <see cref="VideoEncoderOptions"/>: NV12 in, of <see cref="Width"/> by <see cref="Height"/>, and out as
     /// Media Foundation's encoders hand it: of H.264 and H.265 an access unit at a time, Annex B, the parameter sets - the
-    /// codec configuration MediaCodec hands out first - before each key frame; of VP9 a frame; of AV1 a temporal unit. It
+    /// codec configuration MediaCodec hands out first - before each key frame; of VP8 and VP9 a frame; of AV1 a temporal unit. It
     /// encodes no B-frames, so the units come out in the order the frames went in, each with the time of its frame.
     /// </summary>
     [SupportedOSPlatform("android26.0")]
@@ -44,7 +44,7 @@ namespace SharpMediaFoundationInterop.Codecs
         public AndroidVideoEncoder(VideoCodec codec, VideoEncoderOptions options)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
-            if (codec is not (VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP9 or VideoCodec.AV1))
+            if (codec is not (VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP8 or VideoCodec.VP9 or VideoCodec.AV1))
                 throw new NotSupportedException($"No MediaCodec encoder of {codec}");
             if (options.Width == 0 || options.Height == 0)
                 throw new ArgumentException("The picture's size is to be given", nameof(options));
@@ -64,7 +64,7 @@ namespace SharpMediaFoundationInterop.Codecs
         /// <summary>Whether the device has an encoder of the codec: one MediaCodec makes of its type.</summary>
         public static bool Supports(VideoCodec codec)
         {
-            if (codec is not (VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP9 or VideoCodec.AV1) || !MediaNdk.IsAvailable)
+            if (codec is not (VideoCodec.H264 or VideoCodec.H265 or VideoCodec.VP8 or VideoCodec.VP9 or VideoCodec.AV1) || !MediaNdk.IsAvailable)
                 return false;
             lock (Supported)
             {
@@ -243,7 +243,7 @@ namespace SharpMediaFoundationInterop.Codecs
                     }
                     else
                     {
-                        bool key = (info.Flags & BUFFER_FLAG_KEY_FRAME) != 0 && _config != null && _codec != VideoCodec.VP9 && !payload.StartsWith(_config);
+                        bool key = (info.Flags & BUFFER_FLAG_KEY_FRAME) != 0 && _config != null && _codec is not (VideoCodec.VP8 or VideoCodec.VP9) && !payload.StartsWith(_config);
                         int unitLength = (key ? _config.Length : 0) + payload.Length;
                         var unit = _pool.Rent(unitLength);
                         if (key)
