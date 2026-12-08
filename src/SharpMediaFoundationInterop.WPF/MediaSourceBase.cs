@@ -1051,6 +1051,7 @@ namespace SharpMediaFoundationInterop.WPF
             "H264" => VideoCodec.H264,
             "H265" => VideoCodec.H265,
             "AV1" => VideoCodec.AV1,
+            "VP8" => VideoCodec.VP8,
             "VP9" => VideoCodec.VP9,
             "H262" => VideoCodec.H262, // MPEG-1 as well: MPEG-2's decoder decodes both
             "H263" => VideoCodec.H263,

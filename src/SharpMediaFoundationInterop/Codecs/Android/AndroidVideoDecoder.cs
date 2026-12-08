@@ -77,6 +77,7 @@ namespace SharpMediaFoundationInterop.Codecs
         {
             VideoCodec.H264 => "video/avc",
             VideoCodec.H265 => "video/hevc",
+            VideoCodec.VP8 => "video/x-vnd.on2.vp8",
             VideoCodec.VP9 => "video/x-vnd.on2.vp9",
             VideoCodec.AV1 => "video/av01",
             VideoCodec.H262 => "video/mpeg2",
@@ -119,7 +120,7 @@ namespace SharpMediaFoundationInterop.Codecs
             _initialized = true;
 
             // the codecs whose configuration is of their pictures alone are made now
-            if (_codec is VideoCodec.VP9 or VideoCodec.AV1 or VideoCodec.H262 or VideoCodec.H263)
+            if (_codec is VideoCodec.VP8 or VideoCodec.VP9 or VideoCodec.AV1 or VideoCodec.H262 or VideoCodec.H263)
                 Configure(null, null);
         }
 

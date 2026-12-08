@@ -22,6 +22,7 @@ namespace SharpMediaFoundationInterop.Codecs
         public static readonly Guid MPEG2 = new Guid("e06d8026-db46-11cf-b4d1-00805f6cbbea");
         public static readonly Guid H263 = FourCC("H263");
         public static readonly Guid MP4V = FourCC("MP4V");
+        public static readonly Guid VP80 = FourCC("VP80");
         public static readonly Guid VP90 = FourCC("VP90");
         public static readonly Guid AV1 = FourCC("AV01");
         /// <summary>Of no Media Foundation subtype's: ProRes 422 HQ's FOURCC, of the same form.</summary>
@@ -44,6 +45,7 @@ namespace SharpMediaFoundationInterop.Codecs
             VideoCodec.Mpeg4 => MP4V,
             VideoCodec.H264 => H264,
             VideoCodec.H265 => HEVC,
+            VideoCodec.VP8 => VP80,
             VideoCodec.VP9 => VP90,
             VideoCodec.AV1 => AV1,
             VideoCodec.ProRes => ProRes,

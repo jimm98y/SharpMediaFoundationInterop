@@ -7,10 +7,10 @@ using SharpMediaFoundationInterop.Utils;
 namespace SharpMediaFoundationInterop.Codecs
 {
     /// <summary>
-    /// An encoder of GStreamer's, Linux's, of H.264, H.265, VP9 or AV1, made for the <see cref="VideoEncoderOptions"/>: NV12
+    /// An encoder of GStreamer's, Linux's, of H.264, H.265, VP8, VP9 or AV1, made for the <see cref="VideoEncoderOptions"/>: NV12
     /// in, of <see cref="Width"/> by <see cref="Height"/>, through the first encoder installed of the codec - a VA-API or V4L2
     /// one, of the GPU, before x264, x265, libvpx, SVT-AV1 or libaom - and out as Media Foundation's encoders hand it: of H.264
-    /// and H.265 an access unit at a time, Annex B, the parameter sets before each key frame; of VP9 a frame; of AV1 a
+    /// and H.265 an access unit at a time, Annex B, the parameter sets before each key frame; of VP8 and VP9 a frame; of AV1 a
     /// temporal unit of OBUs. It encodes no B-frames, so the units come out in the order the frames went in, each with the
     /// time of its frame. The options become the encoder's properties: what it has none of is in <see cref="UnappliedSettings"/>.
     /// </summary>
@@ -58,6 +58,7 @@ namespace SharpMediaFoundationInterop.Codecs
         {
             VideoCodec.H264 => ["vah264enc", "vah264lpenc", "v4l2h264enc", "x264enc", "openh264enc"],
             VideoCodec.H265 => ["vah265enc", "vah265lpenc", "v4l2h265enc", "x265enc"],
+            VideoCodec.VP8 => ["vp8enc"],
             VideoCodec.VP9 => ["vavp9enc", "vp9enc"],
             VideoCodec.AV1 => ["vaav1enc", "svtav1enc", "av1enc", "rav1enc"],
             VideoCodec.ProRes => ["avenc_prores_ks", "avenc_prores"],

@@ -24,7 +24,13 @@
         /// VideoToolbox on macOS and iOS, and of GStreamer's libav on Linux. Encoded of the
         /// <see cref="VideoEncoderOptions.ProResProfile"/>.
         /// </summary>
-        ProRes
+        ProRes,
+
+        /// <summary>
+        /// VP8: each sample a frame. Of Windows' decoder and encoder of the VP9 Video Extensions from the Store, of Android's
+        /// MediaCodec, of GStreamer's libvpx; VideoToolbox has none. Last, of the values before it kept as they were.
+        /// </summary>
+        VP8
     }
 
     /// <summary>The ProRes an encoder makes: each of its own fixed quality, and of its own data rate, lowest first.</summary>

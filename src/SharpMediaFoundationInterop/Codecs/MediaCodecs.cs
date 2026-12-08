@@ -24,7 +24,7 @@ namespace SharpMediaFoundationInterop.Codecs
 
         /// <summary>
         /// Whether there is a decoder of the codec on this system. Of a codec that comes as an extension of the system's -
-        /// VP9 and AV1 on Windows - whether it is installed shows only as the decoder is initialized, which then throws
+        /// VP8, VP9 and AV1 on Windows - whether it is installed shows only as the decoder is initialized, which then throws
         /// <see cref="NotSupportedException"/>.
         /// </summary>
         public static bool CanDecode(VideoCodec codec) =>

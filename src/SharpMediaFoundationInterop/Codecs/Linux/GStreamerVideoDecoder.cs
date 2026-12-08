@@ -55,6 +55,7 @@ namespace SharpMediaFoundationInterop.Codecs
         {
             VideoCodec.H264 => "video/x-h264,stream-format=byte-stream,alignment=nal",
             VideoCodec.H265 => "video/x-h265,stream-format=byte-stream,alignment=nal",
+            VideoCodec.VP8 => "video/x-vp8",
             VideoCodec.VP9 => "video/x-vp9",
             VideoCodec.AV1 => "video/x-av1,stream-format=obu-stream,alignment=obu",
             // MPEG-1 as MPEG-2: the parser tells them apart by the sequence extension
