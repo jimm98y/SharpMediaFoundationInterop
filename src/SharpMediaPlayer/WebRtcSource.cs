@@ -1,6 +1,6 @@
-﻿using Rtsp.Rtp;
-using SharpMediaFoundationInterop.Codecs;
+﻿using SharpMediaFoundationInterop.Codecs;
 using SharpRTCP;
+using SharpRTP;
 using SharpRTSPClient;
 using SharpWebRTC;
 using SharpWebRTC.SDP;
@@ -49,8 +49,9 @@ namespace SharpMediaFoundationInterop.WPF
 
         private MediaTrack _videoTrack;
         private MediaTrack _audioTrack;
-        private IPayloadProcessor _videoProcessor;
-        private IPayloadProcessor _audioProcessor;
+        // a frame's units, as RTSP's source has them: of the frame being handed on, then of the next
+        private readonly List<ReadOnlyMemory<byte>> _videoUnits = new List<ReadOnlyMemory<byte>>();
+        private readonly List<ReadOnlyMemory<byte>> _audioUnits = new List<ReadOnlyMemory<byte>>();
         private string _videoCodec;
         private VideoInfo _videoInfo;
         private bool _keyFrameRequested;
@@ -145,7 +146,7 @@ namespace SharpMediaFoundationInterop.WPF
         {
             CloseConnection();
             _videoSized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _videoProcessor = _audioProcessor = null;
+            _videoCodec = null;
             _keyFrameRequested = false;
             _unsized = 0;
             _inBandParameterSets.Clear();
@@ -155,6 +156,7 @@ namespace SharpMediaFoundationInterop.WPF
             var sized = _videoSized;
             connection.StateChanged += (s, state) => OnStateChanged(connection, sized, state);
             connection.RtpPacketReceived += OnRtp;
+            connection.FrameReceived += OnFrame;
             connection.RtcpPacketReceived += OnRtcp;
             // of the decoders here: H.264 of its profiles - a camera's High of its own payload type - H.265, AV1 and VP9; Opus and G.711
             var video = connection.AddTrack("video", MediaDirection.RecvOnly,
@@ -318,19 +320,6 @@ namespace SharpMediaFoundationInterop.WPF
 
         #endregion // Connecting
 
-        /// <summary>The depacketizer of a format: SharpRTSP's, as RTSP's source has them.</summary>
-        private static IPayloadProcessor CreateProcessor(RtpFormat format) => format.Name.ToUpperInvariant() switch
-        {
-            "H264" => new H264Payload(),
-            // no DONL: WebRTC's receivers do not read one, so RTSPtoWebRTC takes a camera's out before it forwards the H.265
-            "H265" => new H265Payload(false),
-            "AV1" => new AV1Payload(),
-            "VP9" => new VP9Payload(),
-            "OPUS" => new OpusPayload(),
-            "PCMU" or "PCMA" => new G711Payload(),
-            _ => throw new NotSupportedException($"RTP payload {format.Name}")
-        };
-
         private static AudioInfo CreateAudioInfo(MediaTrack track)
         {
             var format = track?.Formats.FirstOrDefault();
@@ -389,67 +378,81 @@ namespace SharpMediaFoundationInterop.WPF
             if (sender != _connection)
                 return; // of a session let go of
             Interlocked.Exchange(ref _lastRtpAt, Environment.TickCount64);
-            if (e.Track == _videoTrack)
-                OnVideo((PeerConnection)sender, e);
-            else if (e.Track == _audioTrack)
-                OnAudio(e);
-        }
-
-        private void OnVideo(PeerConnection connection, RtpPacketEventArgs e)
-        {
-            if (_videoProcessor == null)
-            {
-                _videoProcessor = CreateProcessor(e.Format);
-                _videoCodec = e.Format.Name.ToUpperInvariant();
-            }
-            if (!_keyFrameRequested)
+            if (e.Track == _videoTrack && !_keyFrameRequested)
             {
                 // what comes before a key frame does not decode: one asked for now, rather than at the sender's next
                 _keyFrameRequested = true;
-                connection.RequestKeyFrame(_videoTrack);
+                ((PeerConnection)sender).RequestKeyFrame(_videoTrack);
             }
+        }
 
-            using (RawMediaFrame frames = _videoProcessor.ProcessPacket(new RtpPacket(e.Buffer.AsSpan(e.Offset, e.Count))))
+        // a frame the connection's depacketizer - SharpRTP's, of its codec - made whole; of a video frame lost, the
+        //  connection asks for a key frame itself
+        private void OnFrame(object sender, EncodedFrameEventArgs e)
+        {
+            if (sender != _connection)
+                return; // of a session let go of
+            var frame = new ReadOnlyMemory<byte>(e.Buffer, e.Offset, e.Count);
+            if (e.Track == _videoTrack)
             {
-                if (!frames.Any())
-                    return;
-
-                var sample = RentUnits();
-                foreach (var unit in frames.Data)
-                {
-                    sample.Add(unit.Span);
-                    if (IsParameterSet(_videoCodec, unit.Span))
-                        KeepParameterSet(unit.Span);
-                }
-
-                if (_videoInfo == null || _resynchronizing)
-                {
-                    // nothing before the picture's size is known: the decoder is made of it, and what precedes it does not
-                    // decode - nor, of a session connected again, what precedes its first key frame
-                    if (!TryReadSize(_videoCodec, sample.Units, out VideoInfo sized))
-                    {
-                        if (Trace != null && ++_unsized % 25 == 1)
-                            Trace($"Video of no size yet: {_unsized} frames, the last of units {string.Join(" ", sample.Units.Select(u => NalUnitType(_videoCodec, u)))}");
-                        sample.Release();
-                        return;
-                    }
-                    if (_videoInfo == null)
-                    {
-                        _videoInfo = sized;
-                    }
-                    else if (sized.VideoCodec != _videoInfo.VideoCodec || sized.OriginalWidth != _videoInfo.OriginalWidth || sized.OriginalHeight != _videoInfo.OriginalHeight)
-                    {
-                        // the decoder is of the first session's: of another codec, or size, it does not decode as it should
-                        Trace?.Invoke($"The stream connected again is {sized.VideoCodec} {sized.OriginalWidth}x{sized.OriginalHeight}, not {_videoInfo.VideoCodec} {_videoInfo.OriginalWidth}x{_videoInfo.OriginalHeight}");
-                    }
-                    _resynchronizing = false;
-                    _videoSized.TrySetResult(true);
-                }
-
-                bool synced = TryGetSenderTime(e.Ssrc, frames.RtpTimestamp, e.Format.ClockRate, out DateTime senderTime);
-                sample.Timestamp = VideoTime(frames.RtpTimestamp, synced, senderTime);
-                EnqueueVideo(_videoCodec, sample);
+                _videoCodec ??= e.Format.Name.ToUpperInvariant();
+                _videoUnits.Clear();
+                // the units RTSP's source has: of H.264 and H.265 the NAL units, of AV1 the OBUs, of the rest the frame
+                if (_videoCodec == "H264" || _videoCodec == "H265")
+                    AnnexB.Split(frame, _videoUnits);
+                else if (_videoCodec == "AV1")
+                    Av1.Split(frame, _videoUnits);
+                else
+                    _videoUnits.Add(frame);
+                if (_videoUnits.Count > 0)
+                    OnVideoFrame(e, _videoUnits);
             }
+            else if (e.Track == _audioTrack)
+            {
+                _audioUnits.Clear();
+                _audioUnits.Add(frame);
+                OnAudioFrame(e, _audioUnits);
+            }
+        }
+
+        // a frame of the video, its units as RTSP's source has them
+        private void OnVideoFrame(EncodedFrameEventArgs e, List<ReadOnlyMemory<byte>> units)
+        {
+            var sample = RentUnits();
+            foreach (var unit in units)
+            {
+                sample.Add(unit.Span);
+                if (IsParameterSet(_videoCodec, unit.Span))
+                    KeepParameterSet(unit.Span);
+            }
+
+            if (_videoInfo == null || _resynchronizing)
+            {
+                // nothing before the picture's size is known: the decoder is made of it, and what precedes it does not
+                // decode - nor, of a session connected again, what precedes its first key frame
+                if (!TryReadSize(_videoCodec, sample.Units, out VideoInfo sized))
+                {
+                    if (Trace != null && ++_unsized % 25 == 1)
+                        Trace($"Video of no size yet: {_unsized} frames, the last of units {string.Join(" ", sample.Units.Select(u => NalUnitType(_videoCodec, u)))}");
+                    sample.Release();
+                    return;
+                }
+                if (_videoInfo == null)
+                {
+                    _videoInfo = sized;
+                }
+                else if (sized.VideoCodec != _videoInfo.VideoCodec || sized.OriginalWidth != _videoInfo.OriginalWidth || sized.OriginalHeight != _videoInfo.OriginalHeight)
+                {
+                    // the decoder is of the first session's: of another codec, or size, it does not decode as it should
+                    Trace?.Invoke($"The stream connected again is {sized.VideoCodec} {sized.OriginalWidth}x{sized.OriginalHeight}, not {_videoInfo.VideoCodec} {_videoInfo.OriginalWidth}x{_videoInfo.OriginalHeight}");
+                }
+                _resynchronizing = false;
+                _videoSized.TrySetResult(true);
+            }
+
+            bool synced = TryGetSenderTime(e.Ssrc, e.Timestamp, e.Format.ClockRate, out DateTime senderTime);
+            sample.Timestamp = VideoTime(e.Timestamp, synced, senderTime);
+            EnqueueVideo(_videoCodec, sample);
         }
 
         protected override void OnKeyFrameNeeded()
@@ -466,26 +469,23 @@ namespace SharpMediaFoundationInterop.WPF
             _streamParameterSets = _inBandParameterSets.Values.ToArray();
         }
 
-        private void OnAudio(RtpPacketEventArgs e)
+        // a frame of the sound
+        private void OnAudioFrame(EncodedFrameEventArgs e, List<ReadOnlyMemory<byte>> units)
         {
-            _audioProcessor ??= CreateProcessor(e.Format);
-            using (RawMediaFrame frames = _audioProcessor.ProcessPacket(new RtpPacket(e.Buffer.AsSpan(e.Offset, e.Count))))
-            {
-                // the sound from where the video is taken, of a session that has it
-                if (!frames.Any() || (_videoInfo == null || _resynchronizing) && _videoTrack != null)
-                    return;
+            // the sound from where the video is taken, of a session that has it
+            if ((_videoInfo == null || _resynchronizing) && _videoTrack != null)
+                return;
 
-                // the time of the packet's first frame: that of the rest follows from the frames decoded before them
-                bool synced = TryGetSenderTime(e.Ssrc, frames.RtpTimestamp, e.Format.ClockRate, out DateTime senderTime);
-                long time = AudioTime(synced, senderTime);
-                foreach (var unit in frames.Data)
-                {
-                    var frame = RentUnits();
-                    frame.Add(unit.Span);
-                    frame.Timestamp = time;
-                    time = -1;
-                    EnqueueAudio(frame);
-                }
+            // the time of the frame's first unit: that of the rest follows from the units decoded before them
+            bool synced = TryGetSenderTime(e.Ssrc, e.Timestamp, e.Format.ClockRate, out DateTime senderTime);
+            long time = AudioTime(synced, senderTime);
+            foreach (var unit in units)
+            {
+                var frame = RentUnits();
+                frame.Add(unit.Span);
+                frame.Timestamp = time;
+                time = -1;
+                EnqueueAudio(frame);
             }
         }
 
