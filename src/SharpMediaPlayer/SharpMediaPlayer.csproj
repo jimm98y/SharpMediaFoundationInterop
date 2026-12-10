@@ -83,7 +83,7 @@
 	</ItemGroup>
 	<ItemGroup>
 	  <PackageReference Include="SharpMP4" Version="0.4.0" />
-	  <ProjectReference Include="..\..\..\SharpRealTimeStreaming\src\SharpRTSPClient\SharpRTSPClient.csproj" />
+	  <PackageReference Include="SharpRTSPClient" Version="0.9.1" />
 	  <ProjectReference Include="..\..\..\SharpWebRTC\src\SharpWebRTC\SharpWebRTC.csproj" />
 	  <ProjectReference Include="..\..\..\SharpWebRTC\src\SharpWHIP\SharpWHIP.csproj" />
 	</ItemGroup>
