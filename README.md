@@ -1,5 +1,5 @@
 # Sharp Media Foundation Interop
-Simple Windows Media Foundation interop written in C#. No native dependencies, only managed code.
+Simple media interop written in C# for Windows, macOS, iOS, Android and Linux: video and audio codecs, cameras, screen capture, and sound input and output. No native dependencies, only managed code.
 
 [![NuGet version](https://img.shields.io/nuget/v/SharpMediaFoundationInterop.svg?style=flat-square)](https://www.nuget.org/packages/SharpMediaFoundationInterop)
 
@@ -11,12 +11,13 @@ D = decode, E = encode, — = not available.
 | | Windows | macOS | iOS | Android | Linux |
 |---|---|---|---|---|---|
 | Minimum version | 10 1809 | 11 | 14 | 8 | any with GStreamer |
-| Backend | Media Foundation, waveOut/waveIn, DXGI | VideoToolbox, AudioToolbox, AudioQueue, AVFoundation, ScreenCaptureKit | VideoToolbox, AudioToolbox, AudioQueue, AVFoundation, ReplayKit | MediaCodec, AAudio, Camera2 (NDK) | GStreamer, PipeWire portal |
+| Backend | Media Foundation, WASAPI, waveOut/waveIn, DXGI | VideoToolbox, AudioToolbox, AudioQueue, AVFoundation, ScreenCaptureKit | VideoToolbox, AudioToolbox, AudioQueue, AVFoundation, ReplayKit | MediaCodec, AAudio, Camera2 (NDK) | GStreamer, PipeWire portal |
 | **Video** | | | | | | 
 | H264 | D E | D E | D E | D E | D E |
 | H265 | D E ¹ | D E | D E | D E | D E |
 | AV1 | D E ¹ | D ² | D ² | D E | D E |
 | VP9 | D E ¹ | D ² | — | D E | D E |
+| VP8 | D E ¹ | — | — | D E | D E |
 | MPEG-1/2 | D ¹ | D | — | D ² | D |
 | H263 | D | D | — | D ² | D |
 | MPEG-4 Part 2 | D | D | D | D ² | D |
@@ -29,13 +30,16 @@ D = decode, E = encode, — = not available.
 | FLAC | D E | D E | D E | D E | D E |
 | ALAC | D E | D E | D E | D ² | D E |
 | Opus | D | D E | D E | D E | D E |
-| PCM, G.711 | D | D | D | D | D |
+| PCM | D | D | D | D | D |
+| G.711 | D E ³ | D E ³ | D E ³ | D E ³ | D E ³ |
 | **Devices** | | | | | |
 | Screen capture | ✓ | ✓ (12.3) | own app only (16) | — | ✓ (Wayland portal) |
 | Camera, audio in/out | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Camera control | ✓ | ✓ | ✓ | ✓ | ✓ (V4L2) |
 
-¹ Requires the matching Microsoft Store extension (HEVC is paid).
+¹ Requires the matching Microsoft Store extension (HEVC is paid). VP8 comes with the VP9 Video Extensions.
 ² Not on every device; `MediaCodecs.CanDecode`/`CanEncode` report it.
+³ Decoded with `AudioCodec.Pcm`; encoded one sample at a time with `PcmDecoder.CompressALaw`/`CompressMuLaw`.
 
 ## Video decoding
 Create and initialize the decoder; every codec has the same API. The size is the coded one, as the stream's parameter sets give it:
@@ -59,7 +63,7 @@ var nv12Buffer = new byte[videoDecoder.OutputSize];
 ```
 Pass the frame to the decoder and get the output. A decoder hands frames out in display order, each with the timestamp of the input it came from. On macOS, where VideoToolbox hands them out in decode order, they are put in order by those timestamps, so give each frame its own:
 ```cs
-IEnumerable<byte[]> units = ...; // get a list of NALU/OBU from your video source
+IEnumerable<byte[]> units = ...; // get a list of NALU/OBU, or VP8/VP9 frames, from your video source
 foreach (var unit in units)
 {
    if (videoDecoder.ProcessInput(unit, timestamp))
@@ -132,7 +136,23 @@ using (var videoEncoder = MediaCodecs.CreateVideoEncoder(VideoCodec.H265, option
 ```
 The encoder takes NV12. Convert RGB to it with a color converter, as in [Color conversion](#color-conversion), from `MediaFormats.RGB32` to `MediaFormats.NV12`.
 
-Each access unit comes out in Annex B, with its start codes; a key frame has the parameter sets in front of it. 
+H.264 and H.265 come out one access unit at a time in Annex B, with start codes; a key frame has the parameter sets in front of it. VP8 and VP9 come out one frame at a time, and AV1 one temporal unit at a time.
+
+For calls and other live streams, Windows' encoders take two more settings. `LowLatency` makes the encoder hand out each picture as soon as it is encoded, with no B pictures and no look-ahead. `TemporalLayers` turns on temporal scalable video coding: 2 for L1T2, 3 for L1T3, 0 or 1 for none. The stream marks each frame's layer (H.264 uses prefix NAL units), so a receiver can drop the upper layers to get a lower frame rate. Not every encoder supports temporal layers; if it doesn't, the setting is listed in `UnappliedSettings`. Other platforms ignore both settings:
+```cs
+var options = new VideoEncoderOptions
+{
+   Width = width,
+   Height = height,
+   FpsNom = 30,
+   FpsDenom = 1,
+   Bitrate = 2000000,
+   RateControl = RateControlMode.ConstantBitrate,
+   LowLatency = true,
+   TemporalLayers = 3, // L1T3
+};
+```
+
 
 Create a buffer to hold the encoded NALU/OBU:
 ```cs
@@ -265,6 +285,29 @@ if (camera.ReadSample(buffer, out var timestamp))
    // captured image is in the buffer
 }
 ```
+On Windows, you can ask for a smaller size. The camera then uses its largest size that fits within the limits, or its smallest size if none fits; 0 by 0 means its largest. Other platforms ignore the limits and use the best format:
+```cs
+var camera = MediaDevices.CreateCameraCapture(cameras.First(), maxWidth: 1280, maxHeight: 720);
+```
+If another app is already using the camera on Windows, `Initialize` opens it in shared mode through Windows' Frame Server instead of failing. The frames then come in the format the other app chose, and the camera can't be controlled.
+
+#### Camera control
+A camera capture is also an `ICameraControl` that sets the camera's pan, tilt, roll, zoom, exposure, focus and iris (`CameraProperty`), as far as the camera supports them:
+
+| | Windows | macOS | iOS | Android | Linux |
+|---|---|---|---|---|---|
+| API | DirectShow's IAMCameraControl | AVFoundation; USB Video Class over IOKit for USB cameras | AVFoundation | Camera2 | V4L2 |
+| Properties | all | zoom, exposure, focus; all on USB cameras | zoom, exposure, focus | zoom, exposure, focus | all but roll |
+
+The values are in each platform's own units (see the comments on `CameraProperty`), so read the range first and work within it - a slider over the range works the same on every platform. `TryGetRange`, `TryGet` and `TrySet` return false for a property the camera doesn't have. Pass `auto: true` to let the camera set the property itself:
+```cs
+camera.Initialize();
+if (camera is ICameraControl control && control.TryGetRange(CameraProperty.Zoom, out int min, out int max, out int step, out int defaultValue))
+{
+   control.TrySet(CameraProperty.Zoom, max);                 // zoom in all the way
+   control.TrySet(CameraProperty.Focus, 0, auto: true);      // leave the focus to the camera
+}
+```
 ### Audio input
 Records PCM (on Windows, with the [waveIn](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveinopen) API; on macOS, with [AudioQueue](https://developer.apple.com/documentation/audiotoolbox/audio-queue-services)):
 ```cs
@@ -273,11 +316,11 @@ using (var audioInput = MediaDevices.CreateAudioInput(sampleRate, channelCount, 
     ...
 }
 ```
-Subscribe the `FrameReceived` callback:
+Subscribe the `FrameReceived` callback. On Windows, the sound arrives in 20 ms buffers as it is recorded. The input reuses `e` and `e.Data` for the next buffer, so they are valid only during the callback; copy the data if you keep it:
 ```cs
 audioInput.FrameReceived += (sender, e) => 
 {
-    byte[] pcmData = e.Data;
+    byte[] pcmData = (byte[])e.Data.Clone();
     ...
 };
 ```
@@ -286,7 +329,7 @@ Recording starts right after you call `Initialize`, and stops with `Reset` or `D
 audioInput.Initialize();
 ```
 ### Audio output
-Plays PCM (on Windows, with the [waveOut](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutopen) API; on macOS, with AudioQueue):
+Plays PCM (on Windows, with [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) in shared mode on the default output, and with the [waveOut](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutopen) API on any other device or where WASAPI fails; on macOS, with AudioQueue). WASAPI lets many outputs in one app play at once: with waveOut, each call waits for the calls of every other output, and with many streams the sound breaks up. A WASAPI output follows Windows when the default output device changes:
 ```cs
 using (var audioOutput = MediaDevices.CreateAudioOutput(sampleRate, channelCount, bitsPerSample))
 {
@@ -304,11 +347,22 @@ More than two channels are played on the speakers they are for, in WAVE's order 
 ## Video control
 `MediaControl` (drawn into a bitmap) and `GpuMediaControl` (drawn with Direct3D) play a video source, with a bar of controls over the bottom of the video.
 
+`PushVideoSource` shows frames that your app makes or decodes itself. Push top-down BGRA frames into it from any thread; the control shows the latest one:
+```cs
+var source = new PushVideoSource(width, height);
+mediaControl.Source = source;
+...
+source.Push(bgraFrame, width * 4); // the frame and its stride in bytes
+```
+Many live streams can play side by side in one window:
+- Live sound (from a source that can't seek) is handed to the output in batches of up to 100 ms. Playback starts once 120 ms is queued. Each time the output runs dry, the amount it waits for doubles, up to 480 ms, so a slow network or machine gets the delay it needs and a fast one keeps it short.
+- `GpuMediaControl` draws pictures of up to `GpuMediaControl.SharedSurfaceMaxPixels` (1920x1080 by default) into one Direct3D surface shared by all controls on the same screen, which WPF shows in one go. A larger picture gets a surface of its own; set the limit to 0 to give every control its own surface.
+
 ## Samples
 The console samples run on Windows, macOS and Linux alike; the WPF player is Windows' alone. The recorders take how long to record, in seconds, as their first argument - `dotnet run -- 10` - or record until a key is pressed.
 
 ### SharpMediaPlayer
-Sample WPF video player that supports RTSP real-time video, MP4 files, AVIF/HEIC/HEIF images, screen capture and Media Foundation devices such as a webcam.
+Sample WPF video player that supports RTSP real-time video, MP4 files, AVIF/HEIC/HEIF images, screen capture and Media Foundation devices such as a webcam. Its WebRTC source (from any WHEP endpoint) is left out until SharpWebRTC is published on nuget.org. Its RTSP and WebRTC sources (`RtpSourceBase`) can show a wall of live streams: with `SkipFrames` on, a stream whose video falls more than 1.5 s behind skips ahead to the next key frame, and sound that has waited more than half a second is dropped, so the stream stays close to live.
 ![SharpMediaPlayer](SharpMediaPlayer.png)
 
 ### SharpMediaTranscoder
