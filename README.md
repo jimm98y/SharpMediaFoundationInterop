@@ -192,7 +192,7 @@ using (var audioDecoder = MediaCodecs.CreateAudioDecoder(AudioCodec.AAC, options
    ...
 }
 ```
-AAC and MP3 decode to 16 bit PCM, Opus to 32 bit float, FLAC and ALAC to PCM of the stream's own bits. Create a buffer to hold the decoded frame:
+AAC and MP3 decode to 16 bit PCM, Opus to 32 bit float, FLAC and ALAC to PCM at the stream's own bit depth. Create a buffer to hold the decoded frame:
 ```cs
 var pcmBuffer = new byte[audioDecoder.OutputSize];
 ```
@@ -362,7 +362,7 @@ Many live streams can play side by side in one window:
 - `GpuMediaControl` draws pictures of up to `GpuMediaControl.SharedSurfaceMaxPixels` (1920x1080 by default) into one Direct3D surface shared by all controls on the same screen, which WPF shows in one go. A larger picture gets a surface of its own; set the limit to 0 to give every control its own surface.
 
 ## Samples
-The console samples run on Windows, macOS and Linux alike; the WPF player is Windows' alone. The recorders take how long to record, in seconds, as their first argument - `dotnet run -- 10` - or record until a key is pressed.
+The samples target .NET 11, so they need the .NET 11 SDK. The console samples run on Windows, macOS and Linux; the WPF player runs only on Windows. The recorders take how long to record, in seconds, as their first argument - `dotnet run -- 10` - or record until a key is pressed.
 
 ### SharpMediaPlayer
 Sample WPF video player that supports RTSP real-time video, MP4 files, AVIF/HEIC/HEIF images, screen capture and Media Foundation devices such as a webcam. Its WebRTC source (from any WHEP endpoint) is left out until SharpWebRTC is published on nuget.org. Its RTSP and WebRTC sources (`RtpSourceBase`) can show a wall of live streams: with `SkipFrames` on, a stream whose video falls more than 1.5 s behind skips ahead to the next key frame, and sound that has waited more than half a second is dropped, so the stream stays close to live.
