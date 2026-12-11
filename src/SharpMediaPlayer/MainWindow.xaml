@@ -43,10 +43,9 @@
             <!--<TabItem Header="RTSP">
                 <ctrl:MediaControl Source="{Binding RtspSource}" Looping="True" />
             </TabItem>-->
-            <!-- left out until SharpWebRTC and SharpWHIP are published (see SharpMediaPlayer.csproj)
             <TabItem Header="WebRTC">
                 <ctrl:MediaControl Source="{Binding WebRtcSource}" Looping="True" />
-            </TabItem>-->
+            </TabItem>
         </TabControl>        
     </Grid>
 

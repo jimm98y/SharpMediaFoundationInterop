@@ -84,16 +84,8 @@
 	<ItemGroup>
 	  <PackageReference Include="SharpMP4" Version="0.4.0" />
 	  <PackageReference Include="SharpRTSPClient" Version="0.9.1" />
-	</ItemGroup>
-	<!-- The WebRTC tab is left out until SharpWebRTC and SharpWHIP are published; to bring it back, restore
-	     their references, remove this Compile Remove, and uncomment the tab in MainWindow.xaml and its source in
-	     MainWindow.xaml.cs:
-	  <ProjectReference Include="..\..\..\SharpWebRTC\src\SharpWebRTC\SharpWebRTC.csproj" />
-	  <ProjectReference Include="..\..\..\SharpWebRTC\src\SharpWHIP\SharpWHIP.csproj" />
-	-->
-	<ItemGroup>
-	  <Compile Remove="WebRtcSource.cs" />
-	  <None Include="WebRtcSource.cs" />
+	  <PackageReference Include="SharpWebRTC" Version="0.0.1" />
+	  <PackageReference Include="SharpWHIP" Version="0.0.1" />
 	</ItemGroup>
 
 </Project>

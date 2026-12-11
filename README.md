@@ -365,7 +365,7 @@ Many live streams can play side by side in one window:
 The samples target .NET 11, so they need the .NET 11 SDK. The console samples run on Windows, macOS and Linux; the WPF player runs only on Windows. The recorders take how long to record, in seconds, as their first argument - `dotnet run -- 10` - or record until a key is pressed.
 
 ### SharpMediaPlayer
-Sample WPF video player that supports RTSP real-time video, MP4 files, AVIF/HEIC/HEIF images, screen capture and Media Foundation devices such as a webcam. Its WebRTC source (from any WHEP endpoint) is left out until SharpWebRTC is published on nuget.org. Its RTSP and WebRTC sources (`RtpSourceBase`) can show a wall of live streams: with `SkipFrames` on, a stream whose video falls more than 1.5 s behind skips ahead to the next key frame, and sound that has waited more than half a second is dropped, so the stream stays close to live.
+Sample WPF video player that supports RTSP real-time video, MP4 files, AVIF/HEIC/HEIF images, screen capture and Media Foundation devices such as a webcam. Its WebRTC source plays from any WHEP endpoint. Its RTSP and WebRTC sources (`RtpSourceBase`) can show a wall of live streams: with `SkipFrames` on, a stream whose video falls more than 1.5 s behind skips ahead to the next key frame, and sound that has waited more than half a second is dropped, so the stream stays close to live.
 ![SharpMediaPlayer](SharpMediaPlayer.png)
 
 ### SharpMediaTranscoder
