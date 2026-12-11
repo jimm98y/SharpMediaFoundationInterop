@@ -22,9 +22,13 @@ namespace SharpMediaFoundationInterop.Codecs
 
         private readonly AudioCodec _codec;
         private readonly AudioDecoderOptions _options;
-        /// <summary>The PCM decoded, each of the exact size of its frame: of <see cref="_pool"/>, given back as it is read out.</summary>
-        private readonly Queue<byte[]> _decoded = new Queue<byte[]>();
-        private readonly FramePool _pool = new FramePool(16);
+        /// <summary>
+        /// The PCM decoded, each in an array of <see cref="_free"/> and of its length: an array is as long as the longest
+        /// frame, not of each frame's size - frames of a stream are of several sizes, its first and last, and each size
+        /// would be allocated anew - and is given back as it is read out.
+        /// </summary>
+        private readonly Queue<(byte[] Data, int Length)> _decoded = new Queue<(byte[] Data, int Length)>();
+        private readonly Stack<byte[]> _free = new Stack<byte[]>();
         private readonly uint _skipSamples;
         private uint _skipBytes;
         private uint _maxFrames;
@@ -90,20 +94,23 @@ namespace SharpMediaFoundationInterop.Codecs
         public Guid InputFormat => MediaFormats.Of(_codec);
         public Guid OutputFormat => _codec == AudioCodec.Opus ? MediaFormats.Float : MediaFormats.PCM;
 
-        internal static string Mime(AudioCodec codec) => codec switch
+        internal static string Mime(AudioCodec codec) => MimeOrNull(codec) ?? throw new NotSupportedException($"No MediaCodec type of {codec}");
+
+        /// <summary>The codec's MediaCodec type; null of one MediaCodec has none of - MP2, and PCM, decoded here.</summary>
+        internal static string MimeOrNull(AudioCodec codec) => codec switch
         {
             AudioCodec.AAC => "audio/mp4a-latm",
             AudioCodec.Mp3 => "audio/mpeg",
             AudioCodec.Opus => "audio/opus",
             AudioCodec.Flac => "audio/flac",
             AudioCodec.Alac => "audio/alac",
-            _ => throw new NotSupportedException($"No MediaCodec type of {codec}")
+            _ => null
         };
 
         /// <summary>Whether the device has a decoder of the codec: one MediaCodec makes of its type.</summary>
         public static bool Supports(AudioCodec codec)
         {
-            if (!Enum.IsDefined(codec) || !MediaNdk.IsAvailable)
+            if (MimeOrNull(codec) == null || !MediaNdk.IsAvailable)
                 return false;
             lock (Supported)
             {
@@ -248,11 +255,20 @@ namespace SharpMediaFoundationInterop.Codecs
             }
         }
 
+        /// <summary>An array of <see cref="_free"/> of at least the size, or a new one, of at least <see cref="OutputSize"/>.</summary>
+        private byte[] Rent(int size)
+        {
+            while (_free.TryPop(out var array))
+                if (array.Length >= size)
+                    return array;
+            return new byte[Math.Max(size, (int)OutputSize)];
+        }
+
         /// <summary>
-        /// The decoder's PCM as this hands it out: of the bits of <see cref="BitsPerSample"/>, float of 32. In an array of the
-        /// pool, of the exact size, which <see cref="ProcessOutput"/> gives back once it is copied out.
+        /// The decoder's PCM as this hands it out: of the bits of <see cref="BitsPerSample"/>, float of 32. In an array of
+        /// <see cref="_free"/>, and its length, which <see cref="ProcessOutput"/> gives back once it is copied out.
         /// </summary>
-        private byte[] ToOutput(ReadOnlySpan<byte> pcm)
+        private (byte[] Data, int Length) ToOutput(ReadOnlySpan<byte> pcm)
         {
             int outBits = (int)BitsPerSample;
             switch (_encoding)
@@ -266,7 +282,7 @@ namespace SharpMediaFoundationInterop.Codecs
                         return Copy(pcm);
                     // 16 bit where more was asked: widened, of no more precision
                     var samples = MemoryMarshal.Cast<byte, short>(pcm);
-                    var result = _pool.Rent(samples.Length * outBits / 8);
+                    var result = Rent(samples.Length * outBits / 8);
                     for (int i = 0; i < samples.Length; i++)
                     {
                         if (outBits == 32)
@@ -281,32 +297,32 @@ namespace SharpMediaFoundationInterop.Codecs
                             result[i * 3 + 2] = (byte)(value >> 16);
                         }
                     }
-                    return result;
+                    return (result, samples.Length * outBits / 8);
             }
         }
 
-        private byte[] Copy(ReadOnlySpan<byte> pcm)
+        private (byte[] Data, int Length) Copy(ReadOnlySpan<byte> pcm)
         {
-            var result = _pool.Rent(pcm.Length);
+            var result = Rent(pcm.Length);
             pcm.CopyTo(result);
-            return result;
+            return (result, pcm.Length);
         }
 
-        private byte[] FloatTo16(ReadOnlySpan<byte> pcm)
+        private (byte[] Data, int Length) FloatTo16(ReadOnlySpan<byte> pcm)
         {
             var samples = MemoryMarshal.Cast<byte, float>(pcm);
-            var result = _pool.Rent(samples.Length * 2);
-            var output = MemoryMarshal.Cast<byte, short>(result.AsSpan());
+            var result = Rent(samples.Length * 2);
+            var output = MemoryMarshal.Cast<byte, short>(result.AsSpan(0, samples.Length * 2));
             for (int i = 0; i < samples.Length; i++)
                 output[i] = (short)Math.Clamp(MathF.Round(samples[i] * 32768f), -32768f, 32767f);
-            return result;
+            return (result, samples.Length * 2);
         }
 
         /// <summary>32 bit float to packed 24 bit PCM: exact, of samples that were of 24 bits.</summary>
-        private byte[] FloatTo24(ReadOnlySpan<byte> pcm)
+        private (byte[] Data, int Length) FloatTo24(ReadOnlySpan<byte> pcm)
         {
             var samples = MemoryMarshal.Cast<byte, float>(pcm);
-            var result = _pool.Rent(samples.Length * 3);
+            var result = Rent(samples.Length * 3);
             for (int i = 0; i < samples.Length; i++)
             {
                 int value = (int)Math.Clamp(MathF.Round(samples[i] * 8388608f), -8388608f, 8388607f);
@@ -314,7 +330,7 @@ namespace SharpMediaFoundationInterop.Codecs
                 result[i * 3 + 1] = (byte)(value >> 8);
                 result[i * 3 + 2] = (byte)(value >> 16);
             }
-            return result;
+            return (result, samples.Length * 3);
         }
 
         /// <summary>
@@ -346,13 +362,13 @@ namespace SharpMediaFoundationInterop.Codecs
                 length = (uint)pcm.Length - skip;
                 if (length == 0)
                 {
-                    _pool.Return(pcm);
+                    _free.Push(pcm.Data);
                     continue;
                 }
                 if (buffer == null || buffer.Length < length)
                     buffer = new byte[Math.Max(length, OutputSize)];
-                Buffer.BlockCopy(pcm, (int)skip, buffer, 0, (int)length);
-                _pool.Return(pcm);
+                Buffer.BlockCopy(pcm.Data, (int)skip, buffer, 0, (int)length);
+                _free.Push(pcm.Data);
                 return true;
             }
         }
@@ -384,7 +400,7 @@ namespace SharpMediaFoundationInterop.Codecs
             ThrowIfNotInitialized();
             AMediaCodec_flush(_codecHandle);
             while (_decoded.TryDequeue(out var pcm))
-                _pool.Return(pcm);
+                _free.Push(pcm.Data);
             _skipBytes = SkipBytes;
         }
 

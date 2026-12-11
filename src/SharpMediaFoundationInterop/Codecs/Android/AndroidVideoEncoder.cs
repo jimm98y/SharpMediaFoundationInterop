@@ -35,6 +35,8 @@ namespace SharpMediaFoundationInterop.Codecs
         private readonly Queue<(byte[] Unit, int Length, long Time)> _units = new Queue<(byte[], int, long)>();
         private readonly UnitBuffers _pool = new UnitBuffers(16);
         private IntPtr _codecHandle;
+        /// <summary>The bit rate mode the encoder was made of: made of again, to start anew after a drain.</summary>
+        private int _mode;
         private byte[] _config;
         private int _stride, _sliceHeight;
         private bool _draining;
@@ -152,6 +154,7 @@ namespace SharpMediaFoundationInterop.Codecs
                 }
                 _codecHandle = codec;
                 codec = IntPtr.Zero;
+                _mode = mode;
 
                 // the layout of the input the encoder takes: rows of its stride, the chroma after its slice height
                 _stride = (int)Width;
@@ -237,9 +240,12 @@ namespace SharpMediaFoundationInterop.Codecs
                     {
                         // of AV1 an 'av1C', whose configOBUs - the sequence header, where it has one - follow its 4 bytes: those
                         // alone go in band, and of none, nothing, as the key frames have the sequence header in band of themselves
-                        _config = _codec == VideoCodec.AV1 && payload.Length >= 4 && payload[0] == 0x81
-                            ? (payload.Length > 4 ? payload.Slice(4).ToArray() : null)
-                            : payload.ToArray();
+                        var config = _codec == VideoCodec.AV1 && payload.Length >= 4 && payload[0] == 0x81 ? payload.Slice(4) : payload;
+                        // copied where it is other than the one kept: the same comes again as the encoder starts anew
+                        if (config.IsEmpty)
+                            _config = null;
+                        else if (_config == null || !config.SequenceEqual(_config))
+                            _config = config.ToArray();
                     }
                     else
                     {
@@ -305,13 +311,21 @@ namespace SharpMediaFoundationInterop.Codecs
                 AMediaCodec_queueInputBuffer(_codecHandle, (nuint)index, 0, 0, 0, BUFFER_FLAG_END_OF_STREAM);
         }
 
-        /// <summary>Takes input again: the encoder, ended, is flushed.</summary>
+        /// <summary>
+        /// Takes input again: the encoder, ended, is made anew, of the settings it was made of - Android's own encoders of
+        /// H.264 and H.265 take little or no input after the end of stream, flushed or stopped and configured again.
+        /// </summary>
         public void EndDrain()
         {
             ThrowIfNotInitialized();
             _draining = false;
             _ended = false;
-            AMediaCodec_flush(_codecHandle);
+            IntPtr ended = _codecHandle;
+            _codecHandle = IntPtr.Zero;
+            AMediaCodec_stop(ended);
+            AMediaCodec_delete(ended);
+            if (!TryConfigure(_mode))
+                throw new InvalidOperationException($"The {_codec} encoder could not be made anew after its drain");
         }
 
         public void Flush()

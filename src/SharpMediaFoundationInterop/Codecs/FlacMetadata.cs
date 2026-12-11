@@ -46,10 +46,21 @@ namespace SharpMediaFoundationInterop.Codecs
         /// <summary>A metadata block, its header first: kept, in place of one of its type before, STREAMINFO first.</summary>
         public void AddBlock(ReadOnlySpan<byte> block)
         {
+            // of a type kept already: replaced, unless it is the same - as an encoder made anew sends its header again
             int type = block[0] & 0x7F;
-            _blocks.RemoveAll(b => (b[0] & 0x7F) == type);
-            _blocks.Add(block.ToArray());
-            _blocks.Sort((a, b) => (a[0] & 0x7F) == 0 ? -1 : (b[0] & 0x7F) == 0 ? 1 : 0);
+            for (int i = 0; i < _blocks.Count; i++)
+            {
+                if ((_blocks[i][0] & 0x7F) != type)
+                    continue;
+                if (!block.SequenceEqual(_blocks[i]))
+                    _blocks[i] = block.ToArray();
+                return;
+            }
+            // STREAMINFO first, the rest as they came
+            if (type == 0)
+                _blocks.Insert(0, block.ToArray());
+            else
+                _blocks.Add(block.ToArray());
         }
 
         /// <summary>

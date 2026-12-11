@@ -51,7 +51,10 @@ namespace SharpMediaFoundationInterop.Codecs
         public Guid OutputFormat => MediaFormats.NV12;
 
         /// <summary>The caps of the codec's elementary stream, as an appsrc says them.</summary>
-        internal static string Caps(VideoCodec codec) => codec switch
+        internal static string Caps(VideoCodec codec) => CapsOrNull(codec) ?? throw new NotSupportedException($"No GStreamer caps of {codec}");
+
+        /// <summary>The caps of the codec's elementary stream; null of one there is no decoder of here - Motion JPEG.</summary>
+        private static string CapsOrNull(VideoCodec codec) => codec switch
         {
             VideoCodec.H264 => "video/x-h264,stream-format=byte-stream,alignment=nal",
             VideoCodec.H265 => "video/x-h265,stream-format=byte-stream,alignment=nal",
@@ -63,7 +66,7 @@ namespace SharpMediaFoundationInterop.Codecs
             VideoCodec.H263 => "video/x-h263,variant=itu",
             VideoCodec.Mpeg4 => "video/mpeg,mpegversion=4,systemstream=false",
             VideoCodec.ProRes => "video/x-prores",
-            _ => throw new NotSupportedException($"No GStreamer caps of {codec}")
+            _ => null
         };
 
         /// <summary>The caps the parser hands the decoder: whole access units, parsed.</summary>
@@ -78,7 +81,7 @@ namespace SharpMediaFoundationInterop.Codecs
         };
 
         /// <summary>Whether there is a decoder of the codec here: of the plugins installed, one decodebin would pick.</summary>
-        public static bool Supports(VideoCodec codec) => Enum.IsDefined(codec) && Gst.HasDecoderFor(ParsedCaps(codec));
+        public static bool Supports(VideoCodec codec) => CapsOrNull(codec) != null && Gst.HasDecoderFor(ParsedCaps(codec));
 
         public void Initialize()
         {

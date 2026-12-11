@@ -672,6 +672,21 @@ namespace SharpMediaFoundationInterop.Utils
             Gst.gst_element_send_event(Pipeline, Gst.gst_event_new_flush_stop(1));
         }
 
+        /// <summary>
+        /// Takes the pipeline to READY and back to PLAYING, so that every element starts anew: an encoder that has seen the
+        /// end of stream - SVT-AV1's, FLAC's - takes no more after a flush alone.
+        /// </summary>
+        /// <param name="whileReady">What is to be done while the elements are stopped: properties they forget, set again.</param>
+        public void Restart(Action<GstAppPipeline> whileReady = null)
+        {
+            // the flush lets the sink go of its end of stream, which READY alone does not
+            Flush();
+            Gst.gst_element_set_state(Pipeline, Gst.GST_STATE_READY);
+            WaitForState(TimeSpan.FromSeconds(5));
+            whileReady?.Invoke(this);
+            SetState(Gst.GST_STATE_PLAYING);
+        }
+
         /// <summary>Where the pipeline is, in 100 ns ticks; null where it cannot say.</summary>
         public long? Position => Gst.gst_element_query_position(Pipeline, Gst.GST_FORMAT_TIME, out long ns) != 0 && ns >= 0 ? ns / 100 : null;
 
