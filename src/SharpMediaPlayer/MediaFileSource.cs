@@ -943,6 +943,9 @@ namespace SharpMediaFoundationInterop.WPF
 
         protected override void Dispose(bool disposing)
         {
+            // the decoders first: once they are gone, nothing reads the file
+            base.Dispose(disposing);
+
             if(disposing)
             {
                 lock (_readerLock)

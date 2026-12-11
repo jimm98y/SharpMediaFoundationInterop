@@ -54,13 +54,27 @@ namespace SharpMediaFoundationInterop.WPF
         /// </summary>
         protected override void OnSourceInitializing(IVideoSource source)
         {
-            _device ??= new Direct3DDevice();
+            // a control disposed while its source starts makes no device: nothing would release it
+            Direct3DDevice device;
+            lock (_deviceSync)
+            {
+                if (_disposed)
+                    return;
+                device = _device ??= new Direct3DDevice();
+            }
             source.TrySetOutputFormat(PixelFormat.NV12);
-            source.TryUseDirect3D(_device);
+            source.TryUseDirect3D(device);
         }
+
+        private readonly object _deviceSync = new object();
+        private volatile bool _disposed;
 
         protected override bool CreateSurface(Image image, VideoInfo videoInfo)
         {
+            // asked for by the video thread, and maybe run after the control is disposed
+            if (_disposed)
+                return false;
+
             _image = image;
             _videoInfo = videoInfo;
             CreateRenderer(videoInfo, OutputSize(GetView(videoInfo), videoInfo));
@@ -289,7 +303,16 @@ namespace SharpMediaFoundationInterop.WPF
         {
             if (disposing)
             {
+                lock (_deviceSync)
+                    _disposed = true;
                 _hasSurface = false;
+            }
+
+            // drawing stops first, so that nothing makes the surfaces again once they are released
+            base.Dispose(disposing);
+
+            if (disposing)
+            {
                 Action release = () =>
                 {
                     ReleaseResources();
@@ -301,7 +324,6 @@ namespace SharpMediaFoundationInterop.WPF
                 else
                     Dispatcher.BeginInvoke(release);
             }
-            base.Dispose(disposing);
         }
     }
 }

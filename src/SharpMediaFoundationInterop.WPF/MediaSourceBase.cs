@@ -97,6 +97,24 @@ namespace SharpMediaFoundationInterop.WPF
 
         public virtual byte[] GetAudioSample(out long timestamp)
         {
+            // Dispose waits for a frame being decoded, and a disposed source makes no decoder again
+            lock (_audioSync)
+            {
+                if (_disposedValue)
+                {
+                    timestamp = -1;
+                    return Empty;
+                }
+                return DecodeAudioSample(out timestamp);
+            }
+        }
+
+        // decoding of sound and video, each with its own lock, which Dispose takes before it disposes that decoder
+        private readonly object _audioSync = new object();
+        private readonly object _videoSync = new object();
+
+        private byte[] DecodeAudioSample(out long timestamp)
+        {
             timestamp = -1;
             var audioInfo = AudioInfo;
             if (audioInfo == null || _audioUnavailable)
@@ -390,6 +408,19 @@ namespace SharpMediaFoundationInterop.WPF
         /// <see cref="TryUseDirect3D"/> was asked for, a <see cref="GpuVideoFrame"/>; null where there are no more.
         /// </summary>
         public virtual object GetVideoFrame(out long timestamp)
+        {
+            lock (_videoSync)
+            {
+                if (_disposedValue)
+                {
+                    timestamp = -1;
+                    return Empty;
+                }
+                return DecodeVideoFrame(out timestamp);
+            }
+        }
+
+        private object DecodeVideoFrame(out long timestamp)
         {
             timestamp = -1;
             var videoInfo = VideoInfo;
@@ -1104,24 +1135,21 @@ namespace SharpMediaFoundationInterop.WPF
 
         protected virtual void Dispose(bool disposing)
         {
-            if (!_disposedValue)
+            if (!_disposedValue && disposing)
             {
-                if (disposing)
+                // the player's threads may still be decoding: each decoder goes once its frame is done, and none is made again
+                lock (_videoSync)
                 {
-                    if (_videoDecoder != null)
-                    {
-                        _videoDecoder.Dispose();
-                        _videoDecoder = null;
-                    }
-
-                    if (_audioDecoder != null)
-                    {
-                        _audioDecoder.Dispose();
-                        _audioDecoder = null;
-                    }
+                    _disposedValue = true;
+                    _videoDecoder?.Dispose();
+                    _videoDecoder = null;
                 }
 
-                _disposedValue = true;
+                lock (_audioSync)
+                {
+                    _audioDecoder?.Dispose();
+                    _audioDecoder = null;
+                }
             }
         }
 
