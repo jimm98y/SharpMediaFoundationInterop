@@ -73,7 +73,10 @@ namespace SharpMediaFoundationInterop.Codecs
         public Guid InputFormat => MediaFormats.Of(_codec);
         public Guid OutputFormat => MediaFormats.NV12;
 
-        internal static string Mime(VideoCodec codec) => codec switch
+        internal static string Mime(VideoCodec codec) => MimeOrNull(codec) ?? throw new NotSupportedException($"No MediaCodec type of {codec}");
+
+        /// <summary>The codec's MediaCodec type; null of one MediaCodec has none of - Motion JPEG, ProRes.</summary>
+        internal static string MimeOrNull(VideoCodec codec) => codec switch
         {
             VideoCodec.H264 => "video/avc",
             VideoCodec.H265 => "video/hevc",
@@ -83,13 +86,13 @@ namespace SharpMediaFoundationInterop.Codecs
             VideoCodec.H262 => "video/mpeg2",
             VideoCodec.H263 => "video/3gpp",
             VideoCodec.Mpeg4 => "video/mp4v-es",
-            _ => throw new NotSupportedException($"No MediaCodec type of {codec}")
+            _ => null
         };
 
         /// <summary>Whether the device has a decoder of the codec: one MediaCodec makes of its type.</summary>
         public static bool Supports(VideoCodec codec)
         {
-            if (!Enum.IsDefined(codec) || codec == VideoCodec.ProRes || !MediaNdk.IsAvailable)
+            if (MimeOrNull(codec) == null || !MediaNdk.IsAvailable)
                 return false;
             lock (Supported)
             {

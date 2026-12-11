@@ -414,6 +414,7 @@ namespace SharpMediaFoundationInterop.Utils
 
         [DllImport(VideoToolboxLib)]
         [SupportedOSPlatform("macos11.0")]
+        [SupportedOSPlatform("ios26.2")]
         public static extern void VTRegisterSupplementalVideoDecoderIfAvailable(uint codecType);
 
         #endregion

@@ -28,7 +28,8 @@ namespace SharpMediaFoundationInterop.Codecs
         private readonly Queue<(byte[] Data, int Length, long Time)> _encoded = new Queue<(byte[], int, long)>();
         private readonly object _encodedLock = new object();
         /// <summary>What a unit is copied out of VideoToolbox's into, and made Annex B in: used again, unit after unit.</summary>
-        private readonly UnitBuffers _buffers = new UnitBuffers();
+        // of as many as a drain finishes at once, and given back: VideoToolbox's H.264 holds a dozen frames and more
+        private readonly UnitBuffers _buffers = new UnitBuffers(32);
 
         private IntPtr _session;
         private GCHandle _self;

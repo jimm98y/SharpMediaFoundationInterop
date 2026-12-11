@@ -91,7 +91,7 @@ namespace SharpMediaFoundationInterop.Codecs
                 AudioCodec.AAC => $"{Element} ! aacparse ! audio/mpeg,mpegversion=4,stream-format=raw",
                 AudioCodec.Mp3 => $"lamemp3enc target=bitrate cbr=true bitrate={Math.Max(_options.Bitrate / 1000, 8)} ! mpegaudioparse",
                 AudioCodec.Opus => "opusenc frame-size=20",
-                AudioCodec.Flac => "flacenc blocksize=4096",
+                AudioCodec.Flac => $"flacenc name=enc blocksize={FlacBlockSize}",
                 _ => Element
             };
             _pipeline = new GstAppPipeline(
@@ -300,8 +300,21 @@ namespace SharpMediaFoundationInterop.Codecs
         {
             ThrowIfNotInitialized();
             _draining = false;
-            _pipeline.Flush();
+            // the encoder has seen the end of stream: made anew, as some take no more after a flush; FLAC's forgets its block
+            // size as it starts again, of its quality's
+            _pipeline.Restart(_codec == AudioCodec.Flac ? SetFlacBlockSize : null);
         }
+
+        private const string FlacBlockSize = "4096";
+
+        private static readonly Action<GstAppPipeline> SetFlacBlockSize = pipeline =>
+        {
+            IntPtr encoder = pipeline.Get("enc");
+            if (encoder == IntPtr.Zero)
+                return;
+            Gst.SetProperty(encoder, "blocksize", FlacBlockSize);
+            Gst.gst_object_unref(encoder);
+        };
 
         public void Flush()
         {

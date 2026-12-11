@@ -342,7 +342,8 @@ namespace SharpMediaFoundationInterop.Codecs
         {
             ThrowIfNotInitialized();
             _draining = false;
-            _pipeline.Flush();
+            // the encoder has seen the end of stream: made anew, as some take no more after a flush
+            _pipeline.Restart();
         }
 
         public void Flush()
