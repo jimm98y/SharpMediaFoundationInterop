@@ -1,17 +1,6 @@
-﻿using SharpAV1;
-using SharpAVX;
-using SharpVP9;
-using SharpH264;
-using SharpH265;
-using SharpH26X;
-using SharpISOBMFF;
+﻿using SharpISOBMFF;
 using SharpISOBMFF.Extensions;
-using SharpMediaFoundationInterop.Codecs;
-using SharpMediaFoundationInterop.Utils;
 using SharpRTSPClient;
-using System.Buffers;
-using System.Collections.Concurrent;
-using System.IO;
 
 namespace SharpMediaFoundationInterop.WPF
 {

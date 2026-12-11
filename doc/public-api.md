@@ -5,7 +5,7 @@ warns until it is. Two checks do this, both on every
 `dotnet build` of each:
 
 - **The API files.** `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` next to each project list
-  its public types and members, as of `net8.0` and `net10.0`. `net472` and `netstandard2.0` are not
+  its public types and members, as of `net10.0` and `net11.0`. `net472` and `netstandard2.0` are not
   checked against them (RS0016/RS0017 are off there): their API is the same, but a native int is
   `IntPtr` there, not `nint`, so the listed signatures don't match. Shipped is the API as
   released; Unshipped is what changed since. A public symbol missing from them is a warning, RS0016, until it is
