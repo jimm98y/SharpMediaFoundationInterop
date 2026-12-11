@@ -8,7 +8,7 @@ The library is a single `net8.0`/`net10.0` DLL with no native dependencies. It a
 
 D = decode, E = encode, — = not available.
 
-| | Windows | macOS | iOS | Android | Linux |
+| | Windows | macOS | iOS ⁴ | Android ⁵ | Linux ⁶ |
 |---|---|---|---|---|---|
 | Minimum version | 10 1809 | 11 | 14 | 8 | any with GStreamer |
 | Backend | Media Foundation, WASAPI, waveOut/waveIn, DXGI | VideoToolbox, AudioToolbox, AudioQueue, AVFoundation, ScreenCaptureKit | VideoToolbox, AudioToolbox, AudioQueue, AVFoundation, ReplayKit | MediaCodec, AAudio, Camera2 (NDK) | GStreamer, PipeWire portal |
@@ -16,10 +16,10 @@ D = decode, E = encode, — = not available.
 | H264 | D E | D E | D E | D E | D E |
 | H265 | D E ¹ | D E | D E | D E | D E |
 | AV1 | D E ¹ | D ² | D ² | D E | D E |
-| VP9 | D E ¹ | D ² | — | D E | D E |
+| VP9 | D E ¹ | D ² | D ² (26.2) | D E | D E |
 | VP8 | D E ¹ | — | — | D E | D E |
 | MPEG-1/2 | D ¹ | D | — | D ² | D |
-| H263 | D | D | — | D ² | D |
+| H263 | D | D | D ² | D ² | D |
 | MPEG-4 Part 2 | D | D | D | D ² | D |
 | Motion JPEG | D | — | — | — | — |
 | ProRes | — | D E | D E ² | — | D E |
@@ -40,6 +40,9 @@ D = decode, E = encode, — = not available.
 ¹ Requires the matching Microsoft Store extension (HEVC is paid). VP8 comes with the VP9 Video Extensions.
 ² Not on every device; `MediaCodecs.CanDecode`/`CanEncode` report it.
 ³ Decoded with `AudioCodec.Pcm`; encoded one sample at a time with `PcmDecoder.CompressALaw`/`CompressMuLaw`.
+⁴ Checked on an iPhone 15 Pro Max with iOS 27.2.1, which decodes every codec marked D here and encodes H.264, H.265 and ProRes. The iOS Simulator (checked on iOS 18.3, 26.1 and 26.5) has only the software codecs: it decodes H.264, H.265 and MPEG-4 Part 2 and encodes H.264 and H.265. It has no VP9, AV1, ProRes or H.263 decoder and no ProRes encoder, so test those on a device. Audio is the same on both.
+⁵ Checked in the Android Emulator on Android 15 and 17 (arm64), which has every codec marked here except the MPEG-1/2 and ALAC decoders.
+⁶ Checked on Ubuntu 26.04 (arm64) with GStreamer 1.28 and its libav, good, bad and extra plugins, without the ugly ones: every codec marked here decodes and encodes.
 
 ## Video decoding
 Create and initialize the decoder; every codec has the same API. The size is the coded one, as the stream's parameter sets give it:

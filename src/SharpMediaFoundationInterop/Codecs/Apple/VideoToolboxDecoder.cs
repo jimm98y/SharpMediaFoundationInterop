@@ -113,14 +113,16 @@ namespace SharpMediaFoundationInterop.Codecs
                 case VideoCodec.H262:
                 case VideoCodec.H263:
                 case VideoCodec.ProRes:
-                    // a decoder of them is made of a format of the size alone, where there is one: of MPEG-2 and H.263 of
-                    // every Mac and no iPhone; of ProRes of every Mac, and the iPhones and iPads of ProRes
+                    // a decoder of them is made of a format of the size alone, where there is one: of MPEG-2 of every Mac
+                    // and no iPhone; of H.263 of every Mac and of iOS, if not of its simulator; of ProRes of every Mac, and
+                    // the iPhones and iPads of ProRes
                     return CanCreateSession(CodecType(codec, false));
                 case VideoCodec.VP9:
                 case VideoCodec.AV1:
                     uint type = CodecType(codec, false);
-                    // macOS registers its VP9 and AV1 decoders on request; iOS has its own, where it has them, of itself
-                    if (OperatingSystem.IsMacOSVersionAtLeast(11))
+                    // macOS, and iOS of 26.2, register their VP9 and AV1 decoders on request: iOS's VP9 is there only so;
+                    // iOS before 26.2 has its AV1 of itself, where it has it, and no VP9
+                    if (OperatingSystem.IsMacOSVersionAtLeast(11) || OperatingSystem.IsIOSVersionAtLeast(26, 2))
                         VTRegisterSupplementalVideoDecoderIfAvailable(type);
                     return VTIsHardwareDecodeSupported(type) != 0;
                 default:
