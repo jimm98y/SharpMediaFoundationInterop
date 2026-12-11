@@ -1,6 +1,5 @@
 ﻿using SharpMediaFoundationInterop.Input;
 using SharpMediaFoundationInterop.Utils;
-using System.Windows.Media;
 
 namespace SharpMediaFoundationInterop.WPF
 {
