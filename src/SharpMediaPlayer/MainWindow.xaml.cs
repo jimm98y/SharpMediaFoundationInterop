@@ -63,7 +63,12 @@ namespace SharpMediaFoundationInterop
         private void PlayFiles(string[] files)
         {
             _files = files;
+
+            // the control doesn't own its source: both go, the control first, so that it stops drawing before the source's
+            // decoders are released
+            var previous = _fileControl?.Source;
             _fileControl?.Dispose();
+            previous?.Dispose();
 
             // an image is a video of one frame, shown and held; a video is repeated as the control's Repeat button says, off
             bool image = files.Length == 1 && ImageFileSource.IsImage(files[0]);

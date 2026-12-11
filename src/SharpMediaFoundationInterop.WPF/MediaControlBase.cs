@@ -765,6 +765,10 @@ namespace SharpMediaFoundationInterop.WPF
 
         private void VideoControl_Loaded(object sender, RoutedEventArgs e)
         {
+            // a disposed control can still be loaded while it is in the tree: it starts nothing again
+            if (_disposedValue)
+                return;
+
             _hidden = !IsVisible;
             ApplyRunning();
             StartThreads();
@@ -788,6 +792,16 @@ namespace SharpMediaFoundationInterop.WPF
             _closed = true;
             HookRendering(false);
             StopThreads();
+        }
+
+        /// <summary>On the UI thread, as the control is disposed: unsubscribes from its windows and stops drawing for good.</summary>
+        private void Detach()
+        {
+            _closed = true;
+            HookRendering(false);
+            foreach (var window in _closingWindows)
+                window.Closing -= Window_Closing;
+            _closingWindows.Clear();
         }
 
         /// <summary>Whether the window the control was in has closed: it draws nothing more.</summary>
@@ -2026,6 +2040,10 @@ namespace SharpMediaFoundationInterop.WPF
             bool picture = videoInfo != null && videoInfo.OriginalWidth > 0 && videoInfo.OriginalHeight > 0;
             await Dispatcher.InvokeAsync(() =>
             {
+                // disposed while the source started: no surface or timer, which would keep the control alive
+                if (_disposedValue)
+                    return;
+
                 var image = this._image;
                 if (picture && (image == null || !CreateSurface(image, videoInfo)))
                     return;
@@ -2628,6 +2646,13 @@ namespace SharpMediaFoundationInterop.WPF
                     // back where it was before it goes: the window over the screen closed with it
                     if (IsFullScreen && Dispatcher.CheckAccess())
                         IsFullScreen = false;
+
+                    // The window's Closing handler and the list of controls drawn at each frame would keep the control,
+                    // its source and its decoders alive for as long as the window is open. Both belong to the UI thread.
+                    if (Dispatcher.CheckAccess())
+                        Detach();
+                    else
+                        Dispatcher.BeginInvoke(new Action(Detach));
                 }
 
                 StopThreads();
