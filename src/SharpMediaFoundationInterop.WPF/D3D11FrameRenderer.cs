@@ -359,7 +359,8 @@ namespace SharpMediaFoundationInterop.WPF
                 TanHalf = (float)Math.Tan(Math.Clamp(view.FieldOfView, 1, 179) * Math.PI / 360),
                 BothEyes = view.IsBothSpherical ? 1 : 0,
                 Eye = view.Eye == EyeView.Right && view.Layout != StereoLayout.Mono ? 1 : 0,
-                OutputWidth = _outputWidth,
+                // half side by side: each eye's view of the whole output's shape, in its half - the shader takes half this
+                OutputWidth = view.IsBothSpherical && view.HalfSideBySide ? _outputWidth * 2 : _outputWidth,
                 OutputHeight = _outputHeight,
                 TexelX = 1 / fw,
                 TexelY = 1 / fh,

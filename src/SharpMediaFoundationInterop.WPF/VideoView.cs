@@ -21,7 +21,14 @@
     {
         public VideoView(EyeView eye, StereoLayout layout, VideoProjection projection, ProjectionBounds bounds,
             double yaw, double pitch, double fieldOfView)
+            : this(eye, layout, projection, bounds, yaw, pitch, fieldOfView, false)
         {
+        }
+
+        public VideoView(EyeView eye, StereoLayout layout, VideoProjection projection, ProjectionBounds bounds,
+            double yaw, double pitch, double fieldOfView, bool halfSideBySide)
+        {
+            HalfSideBySide = halfSideBySide;
             Eye = eye;
             Layout = layout;
             Projection = projection;
@@ -44,6 +51,12 @@
 
         /// <summary>Degrees across each eye's view.</summary>
         public double FieldOfView { get; }
+
+        /// <summary>
+        /// Whether each eye's view of a spherical video, side by side, is drawn as wide as the whole output and squeezed
+        /// into its half: what a 3D display that shows each half to one eye, over the whole screen, takes.
+        /// </summary>
+        public bool HalfSideBySide { get; }
 
         /// <summary>Whether one eye's picture is shown of a stereo frame, rather than the whole frame.</summary>
         public bool IsOneEye => Layout != StereoLayout.Mono && Eye != EyeView.Both;

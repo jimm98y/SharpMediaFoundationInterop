@@ -498,6 +498,20 @@ namespace SharpMediaFoundationInterop.WPF
         public static readonly DependencyProperty ProjectionProperty =
             DependencyProperty.Register("Projection", typeof(VideoProjection?), typeof(MediaControlBase), new PropertyMetadata(null, OnViewChanged));
 
+        /// <summary>
+        /// Whether each eye's view of a spherical stereo video, shown side by side, is drawn as wide as the control and
+        /// squeezed into its half - "half side by side", what a 3D display takes that shows each half to one eye over the
+        /// whole screen. False by default: each eye's view in its half as it is, for looking at both.
+        /// </summary>
+        public bool HalfSideBySide
+        {
+            get { return (bool)GetValue(HalfSideBySideProperty); }
+            set { SetValue(HalfSideBySideProperty, value); }
+        }
+
+        public static readonly DependencyProperty HalfSideBySideProperty =
+            DependencyProperty.Register("HalfSideBySide", typeof(bool), typeof(MediaControlBase), new PropertyMetadata(false, OnViewChanged));
+
         /// <summary>Of a spherical video, degrees to the right of straight ahead the view looks: dragged with the mouse.</summary>
         public double Yaw
         {
@@ -1594,7 +1608,7 @@ namespace SharpMediaFoundationInterop.WPF
             if (!CanShowSpherical)
                 projection = VideoProjection.Flat;
             var bounds = info != null && info.Projection == VideoProjection.Equirectangular ? info.ProjectionBounds : ProjectionBounds.Half;
-            return new VideoView(EyeView, layout, projection, bounds, Yaw, Pitch, FieldOfView);
+            return new VideoView(EyeView, layout, projection, bounds, Yaw, Pitch, FieldOfView, HalfSideBySide);
         }
 
         /// <summary>
@@ -1610,7 +1624,8 @@ namespace SharpMediaFoundationInterop.WPF
             bool spherical = view.Projection == VideoProjection.Equirectangular;
             Volatile.Write(ref _listenerYaw, spherical ? view.Yaw : 0);
             Volatile.Write(ref _listenerPitch, spherical ? view.Pitch : 0);
-            ShowsSideBySide = view.IsBothSpherical ||
+            // half side by side is for a display that shows one picture of the two: what is drawn over it is drawn once
+            ShowsSideBySide = (view.IsBothSpherical && !view.HalfSideBySide) ||
                 (view.Projection == VideoProjection.Flat && view.Layout == WPF.StereoLayout.SideBySide && view.Eye == EyeView.Both);
             if (IsStereo != stereo || IsSpherical != spherical)
             {
@@ -1692,7 +1707,8 @@ namespace SharpMediaFoundationInterop.WPF
         {
             var last = _viewDrag.Value;
             _viewDrag = position;
-            double viewWidth = Math.Max(1, ActualWidth / (GetView(_source?.VideoInfo).IsBothSpherical ? 2 : 1));
+            var view = GetView(_source?.VideoInfo);
+            double viewWidth = Math.Max(1, ActualWidth / (view.IsBothSpherical && !view.HalfSideBySide ? 2 : 1));
             double degreesPerPixel = FieldOfView / viewWidth;
             Yaw = NormalizeYaw(Yaw - (position.X - last.X) * degreesPerPixel);
             Pitch += (position.Y - last.Y) * degreesPerPixel;
@@ -2207,6 +2223,13 @@ namespace SharpMediaFoundationInterop.WPF
         /// <summary>How many frames of a live source are taken ahead of the one shown: a group of pictures' worth, roughly.</summary>
         private const int LiveQueueLength = 4;
 
+        /// <summary>
+        /// How many of a file's frames are decoded ahead of the one shown. With one, the decoder waits for each frame to be
+        /// taken before it starts on the next: a video whose frames take nearly as long to decode as they are shown - 8K -
+        /// falls behind at the first slow one and never catches up, each frame let go of for being late waited for as long.
+        /// </summary>
+        private const int FileQueueLength = 3;
+
         /// <returns>Whether a frame was made, or let go of: there may be more to do at once.</returns>
         private bool DecodeVideoPass(IVideoSource videoSource)
         {
@@ -2223,14 +2246,14 @@ namespace SharpMediaFoundationInterop.WPF
             // the frames ran out: nothing more to decode, until a seek
             bool ended = seekable != null && Interlocked.Read(ref _endedRequest) == Interlocked.Read(ref _request);
 
-            // A file's frames are each shown at a time of their own, decoded one ahead. A live source's are taken as they come,
+            // A file's frames are each shown at a time of their own, decoded a few ahead. A live source's are taken as they come,
             // a few ahead - the next frame of a screen captured as the last is drawn, a group of pictures a decoder hands out
             // at once - each shown at its own time, and those late let go of by the renderer. Paused, the oldest is let go
             // of to take the next, so that what is live is what is shown on play.
             bool live = seekable == null;
             if (live && _paused && _videoOut.Count >= LiveQueueLength && _videoOut.TryDequeue(out var stale))
                 videoSource.ReturnVideoFrame(stale.Frame);
-            if (!ended && _videoOut.Count < (live ? LiveQueueLength : 1))
+            if (!ended && _videoOut.Count < (live ? LiveQueueLength : FileQueueLength))
             {
                 var sample = videoSource.GetVideoFrame(out long timestamp);
                 if (sample == null)

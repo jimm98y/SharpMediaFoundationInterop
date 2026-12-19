@@ -58,6 +58,17 @@ namespace SharpMediaFoundationInterop
                 PlayFiles(_files);
         }
 
+        private void Display3D_Click(object sender, RoutedEventArgs e)
+        {
+            bool on = Display3D.IsChecked == true;
+            if (_fileControl != null)
+                _fileControl.HalfSideBySide = on;
+
+            // where the app runs on Wokna, which draws a window on a 3D display or in a headset once for each eye: its
+            // Direct3D pictures are stereo pairs, each half one eye's. It means nothing elsewhere.
+            AppContext.SetData("Wokna.Xr.SideBySideD3DImages", on);
+        }
+
         /// <summary>Plays a video, or two as a stereo pair side by side, in the File tab, in the control chosen.</summary>
         private void PlayFiles(string[] files)
         {
@@ -75,6 +86,7 @@ namespace SharpMediaFoundationInterop
                 ? new StereoMediaSource(new MediaFileSource(files[0]), new MediaFileSource(files[1]))
                 : image ? new ImageFileSource(files[0]) : new MediaFileSource(files[0]);
             _fileControl = UseDirect3D.IsChecked == true ? new GpuMediaControl() : new MediaControl();
+            _fileControl.HalfSideBySide = Display3D.IsChecked == true;
             _fileControl.Source = source;
             FileHost.Content = _fileControl;
             Tabs.SelectedItem = FileTab;

@@ -1,0 +1,5 @@
+SharpMediaFoundationInterop.WPF.MediaControlBase.HalfSideBySide.get -> bool
+SharpMediaFoundationInterop.WPF.MediaControlBase.HalfSideBySide.set -> void
+SharpMediaFoundationInterop.WPF.VideoView.HalfSideBySide.get -> bool
+SharpMediaFoundationInterop.WPF.VideoView.VideoView(SharpMediaFoundationInterop.WPF.EyeView eye, SharpMediaFoundationInterop.WPF.StereoLayout layout, SharpMediaFoundationInterop.WPF.VideoProjection projection, SharpMediaFoundationInterop.WPF.ProjectionBounds bounds, double yaw, double pitch, double fieldOfView, bool halfSideBySide) -> void
+static readonly SharpMediaFoundationInterop.WPF.MediaControlBase.HalfSideBySideProperty -> System.Windows.DependencyProperty

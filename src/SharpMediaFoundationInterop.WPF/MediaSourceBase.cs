@@ -470,9 +470,10 @@ namespace SharpMediaFoundationInterop.WPF
                 long videoTime = auTime >= 0 ? auTime : _lastVideoTime;
                 _lastVideoTime = videoTime;
                 _lastInputAt = Stopwatch.GetTimestamp();
-                foreach (var nalu in au)
+                // by index: an enumerator of the interface is an object made of every frame
+                for (int i = 0; i < au.Count; i++)
                 {
-                    if (_videoDecoder.ProcessInput(nalu, videoTime))
+                    if (_videoDecoder.ProcessInput(au[i], videoTime))
                     {
                         _decoderFed = true;
                         CollectVideoFrames(videoInfo);
@@ -559,8 +560,19 @@ namespace SharpMediaFoundationInterop.WPF
             {
                 // as the decoder made it, of its coded size: the GPU converts it
                 int size = (int)VideoFrameFormats.FrameSize(format, videoInfo.Width, videoInfo.Height);
-                byte[] frame = FramePool.Shared.Rent(size);
-                Buffer.BlockCopy(decodedFrame, 0, frame, 0, Math.Min(size, decodedFrame.Length));
+                byte[] frame;
+                if (ReferenceEquals(decodedFrame, _nv12Buffer) && decodedFrame.Length == size)
+                {
+                    // the decoder's own buffer, of the size shown: handed out as it is, and the decoder given another of
+                    // the pool to fill next - a frame of megabytes is not copied
+                    frame = decodedFrame;
+                    _nv12Buffer = FramePool.Shared.Rent(size);
+                }
+                else
+                {
+                    frame = FramePool.Shared.Rent(size);
+                    Buffer.BlockCopy(decodedFrame, 0, frame, 0, Math.Min(size, decodedFrame.Length));
+                }
                 _videoRenderQueue.Enqueue((frame, frameTime));
                 Interlocked.Increment(ref _videoFrames);
                 return;
