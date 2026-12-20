@@ -95,7 +95,8 @@ namespace SharpMediaFoundationInterop
                 {
                     _immersive = true;
                     _fileControl.Projection = WPF.VideoProjection.Flat;
-                    _fileControl.ControlsHideDelay = TimeSpan.FromSeconds(5);
+                    // the bar always there in the window: the headset shows it over the sphere when clicked, and fades it
+                    _fileControl.AutoHideControls = false;
                 }
             }
             else if (!on && _immersive)
@@ -103,7 +104,7 @@ namespace SharpMediaFoundationInterop
                 _immersive = false;
                 immersive(null);
                 _fileControl.Projection = null;
-                _fileControl.ClearValue(WPF.MediaControlBase.ControlsHideDelayProperty);
+                _fileControl.ClearValue(WPF.MediaControlBase.AutoHideControlsProperty);
             }
         }
 
