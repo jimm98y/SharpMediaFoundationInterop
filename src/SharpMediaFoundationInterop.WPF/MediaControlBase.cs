@@ -1088,10 +1088,26 @@ namespace SharpMediaFoundationInterop.WPF
             Binaural = !IsBinaural;
         }
 
-        /// <summary>Shows the next eye's view, of a stereo video: both, then the left, then the right - see <see cref="EyeView"/>.</summary>
+        /// <summary>
+        /// Shows the next view of a stereo video: both eyes', then the left, then the right - see <see cref="EyeView"/> - then
+        /// both for a 3D display - see <see cref="HalfSideBySide"/>.
+        /// </summary>
         public void NextEyeView()
         {
-            EyeView = EyeView == EyeView.Both ? EyeView.Left : EyeView == EyeView.Left ? EyeView.Right : EyeView.Both;
+            if (EyeView == EyeView.Both && !HalfSideBySide)
+            {
+                EyeView = EyeView.Left;
+            }
+            else if (EyeView == EyeView.Left)
+            {
+                EyeView = EyeView.Right;
+            }
+            else
+            {
+                // after the right eye's, both for a 3D display; after that, both as they are
+                HalfSideBySide = EyeView != EyeView.Both;
+                EyeView = EyeView.Both;
+            }
         }
 
         /// <summary>Shows the next track's subtitles, and after the last none - see <see cref="SubtitleTrack"/>.</summary>
@@ -1617,6 +1633,12 @@ namespace SharpMediaFoundationInterop.WPF
         /// </summary>
         protected virtual bool RedrawView() => false;
 
+        /// <summary>
+        /// Whether a view turned, that <see cref="RedrawView"/> did not draw, takes the frame decoded again: where the control
+        /// draws the view from a frame it no longer has - of another size since. Asked once of a size: the frame comes later.
+        /// </summary>
+        protected virtual bool TurnedViewNeedsFrame() => false;
+
         private void UpdateViewState()
         {
             var view = GetView(_source?.VideoInfo);
@@ -1642,8 +1664,8 @@ namespace SharpMediaFoundationInterop.WPF
                 return;
 
             // paused, a new frame comes only of a seek: the one shown, decoded again - not as the view is turned, which a
-            // control that can turn it redraws
-            bool turned = property == YawProperty || property == PitchProperty || property == FieldOfViewProperty;
+            // control that can turn it redraws, but of a size it was not drawn at: the control resized while paused
+            bool turned = (property == YawProperty || property == PitchProperty || property == FieldOfViewProperty) && !TurnedViewNeedsFrame();
             if (!turned && _paused && SeekableSource != null && Interlocked.Read(ref _lastShownTime) >= 0)
                 SeekTo(CurrentTime(), _rate);
         }

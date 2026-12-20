@@ -58,11 +58,15 @@ namespace SharpMediaFoundationInterop
                 PlayFiles(_files);
         }
 
-        private void Display3D_Click(object sender, RoutedEventArgs e)
+        // whether the video is shown for a 3D display, as the control's eye button chose: kept from one file to the next
+        private bool _display3D;
+
+        private static readonly System.ComponentModel.DependencyPropertyDescriptor HalfSideBySide =
+            System.ComponentModel.DependencyPropertyDescriptor.FromProperty(MediaControlBase.HalfSideBySideProperty, typeof(MediaControlBase));
+
+        private void Display3D_Changed(object sender, EventArgs e)
         {
-            bool on = Display3D.IsChecked == true;
-            if (_fileControl != null)
-                _fileControl.HalfSideBySide = on;
+            bool on = _display3D = ((MediaControlBase)sender).HalfSideBySide;
 
             // where the app runs on Wokna, which draws a window on a 3D display or in a headset once for each eye: its
             // Direct3D pictures are stereo pairs, each half one eye's. It means nothing elsewhere.
@@ -117,6 +121,8 @@ namespace SharpMediaFoundationInterop
             // decoders are released
             var previous = _fileControl?.Source;
             Immersive(false);
+            if (_fileControl != null)
+                HalfSideBySide.RemoveValueChanged(_fileControl, Display3D_Changed);
             _fileControl?.Dispose();
             previous?.Dispose();
 
@@ -126,7 +132,8 @@ namespace SharpMediaFoundationInterop
                 ? new StereoMediaSource(new MediaFileSource(files[0]), new MediaFileSource(files[1]))
                 : image ? new ImageFileSource(files[0]) : new MediaFileSource(files[0]);
             _fileControl = UseDirect3D.IsChecked == true ? new GpuMediaControl() : new MediaControl();
-            _fileControl.HalfSideBySide = Display3D.IsChecked == true;
+            _fileControl.HalfSideBySide = _display3D;
+            HalfSideBySide.AddValueChanged(_fileControl, Display3D_Changed);
             _fileControl.FullScreenChanged += (s, e) => Immersive(e.NewValue);
             _fileControl.Source = source;
             FileHost.Content = _fileControl;

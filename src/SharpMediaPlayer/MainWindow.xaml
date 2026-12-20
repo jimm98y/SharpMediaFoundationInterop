@@ -24,8 +24,6 @@
                                 Padding="12,5" Margin="0,0,8,0" />
                         <CheckBox x:Name="UseDirect3D" Content="Direct3D" IsChecked="True" Click="UseDirect3D_Click" VerticalAlignment="Center" Margin="8,0,0,0"
                                   ToolTip="Drawn with Direct3D, which shows a 180 or 360 degree video as a view to look around in; else into a bitmap, flat" />
-                        <CheckBox x:Name="Display3D" Content="3D display" Click="Display3D_Click" VerticalAlignment="Center" Margin="16,0,0,0"
-                                  ToolTip="For a 3D display that shows each half of the picture to one eye: each eye's view of a 180 or 360 degree stereo video as wide as the picture, squeezed into its half" />
                     </StackPanel>
                     <ContentControl x:Name="FileHost" />
                 </DockPanel>

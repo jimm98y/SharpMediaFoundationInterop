@@ -225,7 +225,7 @@
                                 <Button x:Name="EyeButton" DockPanel.Dock="Right" Style="{StaticResource {x:Static local:MediaControlBase.ButtonStyleKey}}"
                                         Width="40" FontFamily="Segoe UI" FontSize="12" FontWeight="SemiBold"
                                         Command="{x:Static local:MediaControlBase.NextEyeViewCommand}" Content="L R"
-                                        ToolTip="Both eyes, the left or the right (E)" Visibility="Collapsed" />
+                                        ToolTip="Both eyes, the left, the right, or both for a 3D display (E)" Visibility="Collapsed" />
                                 <!-- the time, or the frame: clicked, the other -->
                                 <Button x:Name="TimeButton" DockPanel.Dock="Right" Style="{StaticResource {x:Static local:MediaControlBase.ButtonStyleKey}}"
                                         Width="Auto" Padding="6,0" Margin="6,0,2,0"
@@ -308,6 +308,13 @@
                         <Trigger Property="SubtitleTrack" Value="-1">
                             <Setter TargetName="SubtitleButton" Property="Opacity" Value="0.5" />
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="EyeView" Value="Both" />
+                                <Condition Property="HalfSideBySide" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="EyeButton" Property="Content" Value="3D" />
+                        </MultiTrigger>
                         <Trigger Property="EyeView" Value="Left">
                             <Setter TargetName="EyeButton" Property="Content" Value="L" />
                         </Trigger>

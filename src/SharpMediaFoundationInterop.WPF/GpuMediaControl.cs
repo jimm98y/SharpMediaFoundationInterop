@@ -261,11 +261,26 @@ namespace SharpMediaFoundationInterop.WPF
             {
                 _renderer.Redraw(view);
                 d3dImage.AddDirtyRect(_dirty);
+                _turnAsked = null;
             }
             finally
             {
                 d3dImage.Unlock();
             }
+            return true;
+        }
+
+        // the size of the view a frame was last asked for to turn it: asked once, not at every move of the mouse
+        private (uint Width, uint Height)? _turnAsked;
+
+        protected override bool TurnedViewNeedsFrame()
+        {
+            if (_renderer == null || _videoInfo == null || _renderer.IsWholeFrame)
+                return false;
+            var output = OutputSize(GetView(_videoInfo), _videoInfo);
+            if (output == null || RendererFits(output) || output == _turnAsked)
+                return false;
+            _turnAsked = output;
             return true;
         }
 
