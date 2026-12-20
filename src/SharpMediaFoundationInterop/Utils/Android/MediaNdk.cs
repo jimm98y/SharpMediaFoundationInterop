@@ -97,6 +97,11 @@ namespace SharpMediaFoundationInterop.Utils
         #region AImageReader
 
         [DllImport(Lib)] public static extern int AImageReader_new(int width, int height, int format, int maxImages, out IntPtr reader);
+        /// <summary>An image reader whose buffers are of <paramref name="usage"/> (AHARDWAREBUFFER_USAGE_*), API 26: with
+        /// CPU reading asked for, a decoder that would otherwise hand over its own tiled, compressed layout (Qualcomm's) gives
+        /// plain YUV planes.</summary>
+        [DllImport(Lib)] public static extern int AImageReader_newWithUsage(int width, int height, int format, ulong usage, int maxImages, out IntPtr reader);
+        public const ulong AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN = 3;
         [DllImport(Lib)] public static extern void AImageReader_delete(IntPtr reader);
         [DllImport(Lib)] public static extern int AImageReader_getWindow(IntPtr reader, out IntPtr window);
         [DllImport(Lib)] public static extern int AImageReader_acquireNextImage(IntPtr reader, out IntPtr image);
@@ -133,7 +138,8 @@ namespace SharpMediaFoundationInterop.Utils
 
             if (AImage_getPlaneData(image, 0, out byte* y, out _) != AMEDIA_OK ||
                 AImage_getPlaneData(image, 1, out byte* u, out _) != AMEDIA_OK ||
-                AImage_getPlaneData(image, 2, out byte* v, out _) != AMEDIA_OK)
+                AImage_getPlaneData(image, 2, out byte* v, out _) != AMEDIA_OK ||
+                y == null || u == null || v == null)
                 return false;
             AImage_getPlaneRowStride(image, 0, out int yStride);
             AImage_getPlaneRowStride(image, 1, out int uvStride);

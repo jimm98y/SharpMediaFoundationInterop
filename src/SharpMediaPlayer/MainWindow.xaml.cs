@@ -69,6 +69,44 @@ namespace SharpMediaFoundationInterop
             AppContext.SetData("Wokna.Xr.SideBySideD3DImages", on);
         }
 
+        private bool _immersive;
+
+        /// <summary>
+        /// Where the app runs on Wokna in a headset: a 180 or 360 degree video's full screen is the sphere round the viewer,
+        /// which the headset draws of the whole frame - the control shows it flat meanwhile. Nothing elsewhere.
+        /// </summary>
+        private void Immersive(bool on)
+        {
+            if (AppContext.GetData("Wokna.Xr.Immersive") is not Func<double[], bool> immersive || _fileControl == null)
+                return;
+            var info = _fileControl.Source?.VideoInfo;
+            if (on && !_immersive && info?.Projection == WPF.VideoProjection.Equirectangular)
+            {
+                var b = info.ProjectionBounds;
+                double layout = info.StereoLayout switch { WPF.StereoLayout.SideBySide => 1, WPF.StereoLayout.TopBottom => 2, _ => 0 };
+                // and the bar of controls' share of the full screen window's height: shown alone over the sphere
+                var window = Window.GetWindow(_fileControl);
+                window?.UpdateLayout();
+                double strip = _fileControl.Template?.FindName("PART_ControlsBar", _fileControl) is FrameworkElement bar && window?.ActualHeight > 0
+                    ? bar.ActualHeight / window.ActualHeight : 0;
+                // and its frames a second: the headset's display set to a multiple of it
+                double fps = info.FpsDenom > 0 ? (double)info.FpsNom / info.FpsDenom : 0;
+                if (immersive(new[] { layout, b.Left, b.Top, b.Right, b.Bottom, strip, fps }))
+                {
+                    _immersive = true;
+                    _fileControl.Projection = WPF.VideoProjection.Flat;
+                    _fileControl.ControlsHideDelay = TimeSpan.FromSeconds(5);
+                }
+            }
+            else if (!on && _immersive)
+            {
+                _immersive = false;
+                immersive(null);
+                _fileControl.Projection = null;
+                _fileControl.ClearValue(WPF.MediaControlBase.ControlsHideDelayProperty);
+            }
+        }
+
         /// <summary>Plays a video, or two as a stereo pair side by side, in the File tab, in the control chosen.</summary>
         private void PlayFiles(string[] files)
         {
@@ -77,6 +115,7 @@ namespace SharpMediaFoundationInterop
             // the control doesn't own its source: both go, the control first, so that it stops drawing before the source's
             // decoders are released
             var previous = _fileControl?.Source;
+            Immersive(false);
             _fileControl?.Dispose();
             previous?.Dispose();
 
@@ -87,6 +126,7 @@ namespace SharpMediaFoundationInterop
                 : image ? new ImageFileSource(files[0]) : new MediaFileSource(files[0]);
             _fileControl = UseDirect3D.IsChecked == true ? new GpuMediaControl() : new MediaControl();
             _fileControl.HalfSideBySide = Display3D.IsChecked == true;
+            _fileControl.FullScreenChanged += (s, e) => Immersive(e.NewValue);
             _fileControl.Source = source;
             FileHost.Content = _fileControl;
             Tabs.SelectedItem = FileTab;

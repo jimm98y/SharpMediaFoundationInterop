@@ -1,8 +1,9 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Threading;
+using System.Threading.Tasks;
 using SharpMediaFoundationInterop.Utils;
 using static SharpMediaFoundationInterop.Utils.MediaNdk;
 
@@ -44,6 +45,11 @@ namespace SharpMediaFoundationInterop.Codecs
         private bool _draining;
         private bool _ended;
         private int _rendered;
+        // Frames larger than 4K are taken from the decoder's own buffers, not through an image reader: there Qualcomm's
+        // graphics allocator maps the luma plane of an 8K picture alone (its chroma planes come back null), while a decoder's
+        // buffer holds the whole picture, of a size known and a layout its output format says.
+        private readonly bool _buffers;
+        private int _stride, _sliceHeight, _colorFormat, _cropLeft, _cropTop;
         private bool _disposed;
 
         public AndroidVideoDecoder(VideoCodec codec, VideoDecoderOptions options)
@@ -56,6 +62,7 @@ namespace SharpMediaFoundationInterop.Codecs
             Width = MediaUtils.RoundToMultipleOf(Math.Max(options.Width, 2), ResMultiple);
             Height = MediaUtils.RoundToMultipleOf(Math.Max(options.Height, 2), ResMultiple);
             OutputSize = Width * Height * 3 / 2;
+            _buffers = (long)Width * Height > 4096L * 2160;
             _reorderDepth = codec is VideoCodec.H262 or VideoCodec.Mpeg4 ? 1 : 0;
             if (codec is VideoCodec.H264 or VideoCodec.H265 or VideoCodec.AV1)
             {
@@ -63,6 +70,8 @@ namespace SharpMediaFoundationInterop.Codecs
                 _units.AccessUnit += OnAccessUnit;
             }
         }
+
+        private const int COLOR_FormatYUV420Planar = 19, COLOR_FormatYUV420SemiPlanar = 21, COLOR_FormatYUV420Flexible = 0x7F420888;
 
         public VideoCodec Codec => _codec;
         public uint OriginalWidth { get; }
@@ -117,8 +126,8 @@ namespace SharpMediaFoundationInterop.Codecs
                 throw new NotSupportedException($"This device has no {_codec} decoder");
 
             // a few images in flight: the decoder renders ahead of what is read
-            if (AImageReader_new((int)Width, (int)Height, AIMAGE_FORMAT_YUV_420_888, 4, out _reader) != AMEDIA_OK ||
-                AImageReader_getWindow(_reader, out _window) != AMEDIA_OK)
+            if (!_buffers && AImageReader_newWithUsage((int)Width, (int)Height, AIMAGE_FORMAT_YUV_420_888, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 4, out _reader) != AMEDIA_OK ||
+                !_buffers && AImageReader_getWindow(_reader, out _window) != AMEDIA_OK)
                 throw new InvalidOperationException("No image reader for the decoder's frames");
             _initialized = true;
 
@@ -139,6 +148,8 @@ namespace SharpMediaFoundationInterop.Codecs
                 AMediaFormat_setInt32(format, "max-input-size", (int)Math.Max(OutputSize, 1 << 20));
                 if (_options.LowLatency)
                     AMediaFormat_setInt32(format, "low-latency", 1);
+                if (_buffers)
+                    AMediaFormat_setInt32(format, "color-format", COLOR_FormatYUV420Flexible);
                 if (csd0 != null)
                     SetBuffer(format, "csd-0", csd0);
                 if (csd1 != null)
@@ -147,7 +158,7 @@ namespace SharpMediaFoundationInterop.Codecs
                 _codecHandle = AMediaCodec_createDecoderByType(Mime(_codec));
                 if (_codecHandle == IntPtr.Zero)
                     throw new NotSupportedException($"This device has no {_codec} decoder");
-                int status = AMediaCodec_configure(_codecHandle, format, _window, IntPtr.Zero, 0);
+                int status = AMediaCodec_configure(_codecHandle, format, _buffers ? IntPtr.Zero : _window, IntPtr.Zero, 0);
                 if (status == AMEDIA_OK)
                     status = AMediaCodec_start(_codecHandle);
                 if (status != AMEDIA_OK)
@@ -277,10 +288,24 @@ namespace SharpMediaFoundationInterop.Codecs
                 nint index = AMediaCodec_dequeueOutputBuffer(_codecHandle, &info, 0);
                 if (index == INFO_TRY_AGAIN_LATER)
                     break;
+                if (index == INFO_OUTPUT_FORMAT_CHANGED && _buffers)
+                {
+                    ReadOutputFormat();
+                    continue;
+                }
                 if (index < 0)
                     continue; // the format, or the buffers, changed
                 bool end = (info.Flags & BUFFER_FLAG_END_OF_STREAM) != 0;
                 bool frame = info.Size > 0 && (info.Flags & BUFFER_FLAG_CODEC_CONFIG) == 0;
+                if (_buffers)
+                {
+                    if (frame)
+                        TakeBuffer((nuint)index, info);
+                    AMediaCodec_releaseOutputBuffer(_codecHandle, (nuint)index, false);
+                    if (end)
+                        _ended = true;
+                    continue;
+                }
                 AMediaCodec_releaseOutputBuffer(_codecHandle, (nuint)index, frame);
                 if (frame)
                 {
@@ -291,6 +316,97 @@ namespace SharpMediaFoundationInterop.Codecs
                     _ended = true;
             }
             TakeImages(TimeSpan.Zero);
+        }
+
+        /// <summary>The layout of the decoder's buffers, as its output format says it.</summary>
+        private void ReadOutputFormat()
+        {
+            IntPtr format = AMediaCodec_getOutputFormat(_codecHandle);
+            if (format == IntPtr.Zero)
+                return;
+            try
+            {
+                if (!AMediaFormat_getInt32(format, "width", out int width)) width = (int)Width;
+                if (!AMediaFormat_getInt32(format, "height", out int height)) height = (int)Height;
+                _stride = AMediaFormat_getInt32(format, "stride", out int stride) && stride >= width ? stride : width;
+                _sliceHeight = AMediaFormat_getInt32(format, "slice-height", out int slice) && slice >= height ? slice : height;
+                _colorFormat = AMediaFormat_getInt32(format, "color-format", out int color) ? color : COLOR_FormatYUV420SemiPlanar;
+                _cropLeft = AMediaFormat_getInt32(format, "crop-left", out int left) ? left : 0;
+                _cropTop = AMediaFormat_getInt32(format, "crop-top", out int top) ? top : 0;
+            }
+            finally
+            {
+                AMediaFormat_delete(format);
+            }
+        }
+
+        /// <summary>A decoded frame from the decoder's own buffer, as NV12: its luma rows, then its chroma, interleaved
+        /// (semi-planar, as Qualcomm's and most decoders give it) or from two planes. Every read is within the buffer.</summary>
+        private void TakeBuffer(nuint index, AMediaCodecBufferInfo info)
+        {
+            byte* data = AMediaCodec_getOutputBuffer(_codecHandle, index, out nuint capacity);
+            if (data == null)
+                return;
+            if (_stride == 0)
+                ReadOutputFormat();
+            data += info.Offset;
+            long size = Math.Min((long)capacity - info.Offset, info.Size);
+            int width = (int)Width, height = (int)Height, stride = _stride, slice = _sliceHeight;
+            long chromaAt = (long)stride * slice;
+            bool planar = _colorFormat == COLOR_FormatYUV420Planar;
+            long chromaEnd = planar
+                ? chromaAt + (long)(stride / 2) * ((slice + 1) / 2) * 2
+                : chromaAt + (long)stride * ((_cropTop + height + 1) / 2);
+            if ((long)(_cropTop + height - 1) * stride + _cropLeft + width > size || chromaEnd > size)
+                return;
+            byte[] nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
+            while (nv12.Length < OutputSize)
+                nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
+            int cropTop = _cropTop, cropLeft = _cropLeft;
+            if (!planar)
+            {
+                // a frame of 8K is 50 MB: its rows copied in bands, on as many cores, one core's copy held the video to
+                // 16 frames a second
+                nint source = (nint)data;
+                int bands = Math.Clamp(Environment.ProcessorCount, 1, 6);
+                int lumaRows = (height + bands - 1) / bands, chromaRows = (height / 2 + bands - 1) / bands;
+                Parallel.For(0, bands, band =>
+                {
+                    byte* from = (byte*)source;
+                    fixed (byte* to = nv12)
+                    {
+                        for (int row = band * lumaRows, end = Math.Min(height, row + lumaRows); row < end; row++)
+                            Buffer.MemoryCopy(from + (long)(cropTop + row) * stride + cropLeft, to + (long)row * width, width, width);
+                        byte* chromaTo = to + (long)width * height;
+                        for (int row = band * chromaRows, end = Math.Min(height / 2, row + chromaRows); row < end; row++)
+                            Buffer.MemoryCopy(from + chromaAt + (long)(cropTop / 2 + row) * stride + (cropLeft & ~1), chromaTo + (long)row * width, width, width);
+                    }
+                });
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
+                    new ReadOnlySpan<byte>(data + (long)(_cropTop + row) * stride + _cropLeft, width).CopyTo(nv12.AsSpan(row * width, width));
+            }
+            var chroma = nv12.AsSpan(width * height);
+            for (int row = 0; planar && row < height / 2; row++)
+            {
+                var target = chroma.Slice(row * width, width);
+                {
+                    byte* u = data + chromaAt + (long)(_cropTop / 2 + row) * (stride / 2) + _cropLeft / 2;
+                    byte* v = u + (long)(stride / 2) * ((slice + 1) / 2);
+                    for (int column = 0; column < width / 2; column++)
+                    {
+                        target[column * 2] = u[column];
+                        target[column * 2 + 1] = v[column];
+                    }
+                }
+            }
+            long time = (long)info.PresentationTimeUs * 10;
+            int at = _frames.Count;
+            while (at > 0 && _frames[at - 1].Time > time)
+                at--;
+            _frames.Insert(at, (nv12, time));
         }
 
         /// <summary>Takes the images rendered and not yet read, waiting for each up to the time given.</summary>
@@ -311,7 +427,8 @@ namespace SharpMediaFoundationInterop.Codecs
                 {
                     byte[] nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
                     AImage_getTimestamp(image, out long ns);
-                    if (CopyNV12(image, nv12, Width, Height, out _, out _))
+                    bool copied = CopyNV12(image, nv12, Width, Height, out _, out _);
+                    if (copied)
                     {
                         // after every frame of a time no later than its own
                         long time = ns / 100;
@@ -357,10 +474,20 @@ namespace SharpMediaFoundationInterop.Codecs
                 return false;
             var frame = _frames[0];
             _frames.RemoveAt(0);
-            if (buffer == null || buffer.Length < OutputSize)
-                buffer = new byte[OutputSize];
-            Buffer.BlockCopy(frame.Frame, 0, buffer, 0, (int)OutputSize);
-            _pool.Push(frame.Frame);
+            if (buffer == null || buffer.Length == frame.Frame.Length)
+            {
+                // the frame's own array handed out, the caller's kept for a later frame: megabytes not copied
+                if (buffer != null)
+                    _pool.Push(buffer);
+                buffer = frame.Frame;
+            }
+            else
+            {
+                if (buffer.Length < OutputSize)
+                    buffer = new byte[OutputSize];
+                Buffer.BlockCopy(frame.Frame, 0, buffer, 0, (int)OutputSize);
+                _pool.Push(frame.Frame);
+            }
             length = OutputSize;
             timestamp = frame.Time;
             return true;
