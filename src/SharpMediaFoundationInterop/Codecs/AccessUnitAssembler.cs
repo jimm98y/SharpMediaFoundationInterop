@@ -121,6 +121,11 @@ namespace SharpMediaFoundationInterop.Codecs
                 if (nal.Length < 2)
                     continue;
 
+                // of a layer above the base - the other eye's of an MV-HEVC stream, an iPhone's spatial video - left out: the
+                // base layer is a whole picture of its own, and the other's slices begin a picture as far as a decoder of
+                // one layer sees, and its parameter sets are of the same numbers as the base's
+                if (hevc && (((nal[0] & 1) << 5) | (nal[1] >> 3)) != 0)
+                    continue;
                 int type = hevc ? (nal[0] >> 1) & 0x3F : nal[0] & 0x1F;
                 bool isPicture = hevc ? type <= 31 : type >= 1 && type <= 5;
                 bool starts = hevc
