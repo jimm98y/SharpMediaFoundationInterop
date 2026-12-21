@@ -248,6 +248,19 @@ namespace SharpMediaFoundationInterop.WPF
         }
 
         /// <summary>
+        /// Converts a frame into the picture a view is drawn from, and sends that to the GPU without waiting for it: a frame
+        /// got ready before it is due, the view of it then drawn by <see cref="Redraw"/>. Of a renderer of a view only: the
+        /// picture of the whole frame is what is shown.
+        /// </summary>
+        public void Prepare(object frame)
+        {
+            if (IsWholeFrame)
+                return;
+            Convert(frame);
+            _context.Flush();
+        }
+
+        /// <summary>
         /// Draws a view of a frame into the shared texture, as <see cref="Draw(object)"/> does the whole frame: one eye's
         /// picture copied out of it, or a view into a spherical video drawn from it.
         /// </summary>

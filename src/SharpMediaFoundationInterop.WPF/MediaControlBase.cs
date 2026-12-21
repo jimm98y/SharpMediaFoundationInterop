@@ -1902,6 +1902,17 @@ namespace SharpMediaFoundationInterop.WPF
         private protected virtual void CancelPresent() { }
 
         /// <summary>
+        /// The next frame, not yet due, on a pass that presents none: what of it can be done before it is due - a large
+        /// frame converted - is done now, on a pass with time to spare, and not on the pass that presents it, which then
+        /// runs late, and the frame shows late. It is presented as ever when due - see <see cref="PresentingFrame"/> - or let
+        /// go of unshown: a seek, a frame late. Handed over once or more.
+        /// </summary>
+        private protected virtual void Prepare(object frame, long timestamp, long request, VideoInfo videoInfo) { }
+
+        /// <summary>Of the frame being presented, its time and the request it is of: with the frame, what it is.</summary>
+        private protected (long Timestamp, long Request) PresentingFrame { get; private set; }
+
+        /// <summary>
         /// The source, before it is initialized: where the control would rather have frames of another format than the
         /// source's own, it asks for it here.
         /// </summary>
@@ -2012,6 +2023,8 @@ namespace SharpMediaFoundationInterop.WPF
                 }
                 else if (ahead > 0)
                 {
+                    if (_source.VideoInfo is VideoInfo nextInfo)
+                        Prepare(next.Frame, next.Timestamp, next.Request, nextInfo);
                     return;
                 }
 
@@ -2061,6 +2074,7 @@ namespace SharpMediaFoundationInterop.WPF
                 return;
             }
 
+            PresentingFrame = (next.Timestamp, next.Request);
             Present(decoded, videoInfo);
 
             _source.ReturnVideoFrame(decoded);

@@ -226,11 +226,18 @@ namespace SharpMediaFoundationInterop.WPF
             if (d3dImage == null)
                 return;
 
+            // converted already, on a pass before it was due: only the view of it is drawn now
+            bool prepared = ReferenceEquals(frame, _prepared) && PresentingFrame == _preparedKey && !_renderer.IsWholeFrame;
+            _prepared = null;
+            _pictureAhead = false;
+            _aheadAsked = false;
             d3dImage.Lock();
             try
             {
                 if (_renderer.IsWholeFrame)
                     _renderer.Draw(frame);
+                else if (prepared)
+                    _renderer.Redraw(view);
                 else
                     _renderer.Draw(frame, view);
                 d3dImage.AddDirtyRect(_dirty);
@@ -250,7 +257,7 @@ namespace SharpMediaFoundationInterop.WPF
             if (_renderer != null)
                 FollowMonitor();
             var d3dImage = _d3dImage;
-            if (_renderer == null || _videoInfo == null || d3dImage == null)
+            if (_renderer == null || _videoInfo == null || d3dImage == null || _pictureAhead)
                 return false;
             var view = GetView(_videoInfo);
             if (_renderer.IsWholeFrame || !RendererFits(OutputSize(view, _videoInfo)))
@@ -270,11 +277,42 @@ namespace SharpMediaFoundationInterop.WPF
             return true;
         }
 
+        // The frame converted ahead, into the picture the view is drawn from, and what it is - of the pool's buffers, which
+        // are used again: its time and request too. Its picture is not the one shown until it is presented.
+        private object _prepared;
+        private (long Timestamp, long Request) _preparedKey;
+
+        private protected override void Prepare(object frame, long timestamp, long request, VideoInfo videoInfo)
+        {
+            // as Present would draw it: of the renderer it has, of the size it is
+            if (_renderer == null || _renderer.IsWholeFrame || _place != null || !ReferenceEquals(videoInfo, _videoInfo) ||
+                (ReferenceEquals(frame, _prepared) && (timestamp, request) == _preparedKey))
+                return;
+            if (!RendererFits(OutputSize(GetView(videoInfo), videoInfo)))
+                return;
+            _renderer.Prepare(frame);
+            _prepared = frame;
+            _preparedKey = (timestamp, request);
+            _pictureAhead = true;
+            _aheadAsked = false;
+        }
+
+        // The picture is of a frame converted ahead, not of the one shown - paused just after it was converted - and a
+        // turn of the view draws not from it but from the shown frame, decoded again: asked for once.
+        private bool _pictureAhead, _aheadAsked;
+
         // the size of the view a frame was last asked for to turn it: asked once, not at every move of the mouse
         private (uint Width, uint Height)? _turnAsked;
 
         protected override bool TurnedViewNeedsFrame()
         {
+            if (_pictureAhead && _renderer != null)
+            {
+                if (_aheadAsked)
+                    return false;
+                _aheadAsked = true;
+                return true;
+            }
             if (_renderer == null || _videoInfo == null || _renderer.IsWholeFrame)
                 return false;
             var output = OutputSize(GetView(_videoInfo), _videoInfo);
@@ -289,6 +327,8 @@ namespace SharpMediaFoundationInterop.WPF
             ReleaseSharedSurface();
             _renderer?.Dispose();
             _renderer = null;
+            _prepared = null;
+            _pictureAhead = false;
         }
 
         private void ReleaseSharedSurface()
