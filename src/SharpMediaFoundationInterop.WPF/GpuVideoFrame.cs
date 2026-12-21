@@ -71,7 +71,10 @@ namespace SharpMediaFoundationInterop.WPF
             try
             {
                 var frame = Rent();
-                var box = new D3D11_BOX { left = 0, top = 0, front = 0, right = _width, bottom = _height, back = 1 };
+                // no more than the decoder's texture holds: one of the picture's size, smaller than the coded size, had the
+                // copy dropped (a box past a planar texture's edge drops its chroma half, or the whole copy)
+                source.GetDesc(out var desc);
+                var box = new D3D11_BOX { left = 0, top = 0, front = 0, right = Math.Min(_width, desc.Width), bottom = Math.Min(_height, desc.Height), back = 1 };
                 _device.Context.CopySubresourceRegion(frame.Texture, 0, 0, 0, 0, source, (uint)decoded.TextureIndex, &box);
                 return frame;
             }
