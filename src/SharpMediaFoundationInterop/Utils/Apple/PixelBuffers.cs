@@ -16,35 +16,43 @@ namespace SharpMediaFoundationInterop.Utils
         /// </summary>
         public static bool CopyNV12(IntPtr pixelBuffer, Span<byte> buffer, uint width, uint height, out int frameWidth, out int frameHeight)
         {
+            if (buffer.Length < width * height * 3 / 2)
+                throw new ArgumentException($"The buffer is smaller than an NV12 frame of {width}x{height}", nameof(buffer));
+            fixed (byte* destination = buffer)
+                return CopyNV12(pixelBuffer, destination, (int)width, width, height, out frameWidth, out frameHeight);
+        }
+
+        /// <summary>
+        /// Copies the pixel buffer's NV12 picture as the other overload does, into rows <paramref name="pitch"/> bytes apart:
+        /// the luma rows at <paramref name="destination"/>, the chroma rows at <c>destination + pitch * height</c> - a
+        /// texture's as it is mapped.
+        /// </summary>
+        public static bool CopyNV12(IntPtr pixelBuffer, byte* destination, int pitch, uint width, uint height, out int frameWidth, out int frameHeight)
+        {
             frameWidth = (int)CVPixelBufferGetWidth(pixelBuffer);
             frameHeight = (int)CVPixelBufferGetHeight(pixelBuffer);
             uint format = CVPixelBufferGetPixelFormatType(pixelBuffer);
             if (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange && format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
                 return false;
-            if (buffer.Length < width * height * 3 / 2)
-                throw new ArgumentException($"The buffer is smaller than an NV12 frame of {width}x{height}", nameof(buffer));
 
             if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != 0)
                 return false;
             try
             {
-                fixed (byte* destination = buffer)
+                for (nuint plane = 0; plane < 2; plane++)
                 {
-                    for (nuint plane = 0; plane < 2; plane++)
-                    {
-                        byte* source = (byte*)CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, plane);
-                        int stride = (int)CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, plane);
-                        // of the chroma plane, the width is of its pairs of bytes
-                        int rowBytes = (int)CVPixelBufferGetWidthOfPlane(pixelBuffer, plane) * (plane == 0 ? 1 : 2);
-                        int rows = (int)CVPixelBufferGetHeightOfPlane(pixelBuffer, plane);
-                        int destinationRows = (int)(plane == 0 ? height : height / 2);
-                        byte* target = destination + (plane == 0 ? 0 : width * height);
+                    byte* source = (byte*)CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, plane);
+                    int stride = (int)CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, plane);
+                    // of the chroma plane, the width is of its pairs of bytes
+                    int rowBytes = (int)CVPixelBufferGetWidthOfPlane(pixelBuffer, plane) * (plane == 0 ? 1 : 2);
+                    int rows = (int)CVPixelBufferGetHeightOfPlane(pixelBuffer, plane);
+                    int destinationRows = (int)(plane == 0 ? height : height / 2);
+                    byte* target = destination + (plane == 0 ? 0 : (long)pitch * height);
 
-                        int copyBytes = Math.Min(rowBytes, (int)width);
-                        int copyRows = Math.Min(rows, destinationRows);
-                        for (int row = 0; row < copyRows; row++)
-                            Buffer.MemoryCopy(source + row * stride, target + row * width, width, copyBytes);
-                    }
+                    int copyBytes = Math.Min(rowBytes, (int)width);
+                    int copyRows = Math.Min(rows, destinationRows);
+                    for (int row = 0; row < copyRows; row++)
+                        Buffer.MemoryCopy(source + (long)row * stride, target + (long)row * pitch, pitch, copyBytes);
                 }
                 return true;
             }

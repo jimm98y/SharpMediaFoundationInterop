@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Runtime.Versioning;
 using SharpMediaFoundationInterop.Utils;
 
@@ -14,9 +16,14 @@ namespace SharpMediaFoundationInterop.Codecs
     /// GStreamer decodes on threads of its own, so a frame comes out a while after its input went in: what ProcessOutput
     /// does not have yet, it has on a later call, and draining waits for all of it.
     /// </para>
+    /// <para>
+    /// Given a device (<see cref="GpuDevice"/>), each frame is copied out of GStreamer's buffer straight into a staging
+    /// texture of the device, and handed out as a frame on the GPU (<see cref="StagingFrames"/>): copied once on the CPU,
+    /// where the caller's buffer had it copied again on its way to the GPU.
+    /// </para>
     /// </summary>
     [SupportedOSPlatform("linux")]
-    internal sealed class GStreamerVideoDecoder : IMediaVideoTransform
+    internal sealed unsafe class GStreamerVideoDecoder : IGpuVideoTransform
     {
         /// <summary>The multiple the frames' width and height are rounded up to: 2, for NV12's chroma, whatever the codec.</summary>
         public const uint ResMultiple = 2;
@@ -161,11 +168,7 @@ namespace SharpMediaFoundationInterop.Codecs
                     buffer = new byte[OutputSize];
                 if (!GstFrames.CopyNV12(sample, buffer, Width, Height, out int frameWidth, out int frameHeight))
                     return false;
-                if ((frameWidth > Width || frameHeight > Height) && !_warnedOfSize && Log.WarnEnabled)
-                {
-                    Log.Warn($"The frames are of {frameWidth}x{frameHeight}, larger than the {Width}x{Height} the decoder was made for: they are cut");
-                    _warnedOfSize = true;
-                }
+                WarnOfSize(frameWidth, frameHeight);
                 length = OutputSize;
                 timestamp = GstFrames.Time(sample);
                 return true;
@@ -175,6 +178,124 @@ namespace SharpMediaFoundationInterop.Codecs
                 Gst.gst_mini_object_unref(sample);
             }
         }
+
+        private void WarnOfSize(int frameWidth, int frameHeight)
+        {
+            if ((frameWidth > Width || frameHeight > Height) && !_warnedOfSize && Log.WarnEnabled)
+            {
+                Log.Warn($"The frames are of {frameWidth}x{frameHeight}, larger than the {Width}x{Height} the decoder was made for: they are cut");
+                _warnedOfSize = true;
+            }
+        }
+
+        #region On a device
+
+        private IntPtr _gpuDevice;
+        private StagingFrames _staging;
+
+        /// <summary>
+        /// A device the frames are written into, as staging textures - an <c>ID3D11Device</c> pointer, of a device that makes
+        /// NV12 staging textures and maps them for writing - rather than into the caller's buffer. GStreamer decodes as ever.
+        /// </summary>
+        public IntPtr GpuDevice
+        {
+            get => _gpuDevice;
+            set
+            {
+                if (value != IntPtr.Zero)
+                    Marshal.AddRef(value);
+                if (_gpuDevice != IntPtr.Zero)
+                    Marshal.Release(_gpuDevice);
+                _gpuDevice = value;
+                _staging?.Dispose();
+                _staging = null;
+            }
+        }
+
+        public bool UsesDevice => _gpuDevice != IntPtr.Zero;
+
+        public bool ProvidesSamples => _gpuDevice != IntPtr.Zero;
+
+        /// <summary>
+        /// The next frame out, as <see cref="ProcessOutput(ref byte[], out uint, out long)"/> takes it: in a staging texture of
+        /// the <see cref="GpuDevice"/> where one is free, else GStreamer's own, in the CPU's memory.
+        /// </summary>
+        public bool ProcessOutput(out DecodedFrame frame, out long timestamp)
+        {
+            ThrowIfNotInitialized();
+            frame = null;
+            timestamp = 0;
+            IntPtr sample = _pipeline.Pull(_draining ? DrainTimeout : TimeSpan.Zero);
+            if (sample == IntPtr.Zero)
+                return false;
+            timestamp = GstFrames.Time(sample);
+            if (_gpuDevice != IntPtr.Zero)
+                _staging ??= new StagingFrames(_gpuDevice, Width, Height);
+            byte* data = null;
+            int pitch = 0, slot = -1;
+            if (_staging != null)
+                slot = _staging.Begin(out data, out pitch);
+            if (slot < 0)
+            {
+                // the sample's reference the frame's
+                frame = new GStreamerFrame(this, sample);
+                return true;
+            }
+            bool copied = false;
+            try
+            {
+                copied = GstFrames.CopyNV12(sample, data, pitch, Width, Height, out int frameWidth, out int frameHeight);
+                if (copied)
+                    WarnOfSize(frameWidth, frameHeight);
+            }
+            finally
+            {
+                if (copied)
+                    frame = _staging.End(slot);
+                else
+                    _staging.Cancel(slot);
+                Gst.gst_mini_object_unref(sample);
+            }
+            return copied;
+        }
+
+        /// <summary>A sample of GStreamer's, as it decoded it, in the CPU's memory: copied into the caller's buffer.</summary>
+        private sealed class GStreamerFrame : DecodedFrame
+        {
+            private readonly GStreamerVideoDecoder _decoder;
+            private IntPtr _sample;
+
+            public GStreamerFrame(GStreamerVideoDecoder decoder, IntPtr sample)
+            {
+                _decoder = decoder;
+                _sample = sample;
+            }
+
+            public override bool IsOnGpu => false;
+
+            public override IntPtr Texture => IntPtr.Zero;
+
+            public override int TextureIndex => 0;
+
+            private protected override bool CopyToCore(byte[] buffer, out uint length)
+            {
+                length = 0;
+                if (buffer.Length < _decoder.OutputSize || !GstFrames.CopyNV12(_sample, buffer, _decoder.Width, _decoder.Height, out int frameWidth, out int frameHeight))
+                    return false;
+                _decoder.WarnOfSize(frameWidth, frameHeight);
+                length = _decoder.OutputSize;
+                return true;
+            }
+
+            private protected override void Release(bool disposing)
+            {
+                IntPtr sample = Interlocked.Exchange(ref _sample, IntPtr.Zero);
+                if (sample != IntPtr.Zero)
+                    Gst.gst_mini_object_unref(sample);
+            }
+        }
+
+        #endregion
 
         public bool Drain()
         {
@@ -220,6 +341,7 @@ namespace SharpMediaFoundationInterop.Codecs
             _disposed = true;
             _pipeline?.Dispose();
             _pipeline = null;
+            GpuDevice = IntPtr.Zero;
         }
     }
 }

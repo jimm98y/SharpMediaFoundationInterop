@@ -38,6 +38,22 @@ namespace SharpMediaFoundationInterop.Utils
         /// </summary>
         public static bool CopyNV12(IntPtr sample, Span<byte> destination, uint width, uint height, out int frameWidth, out int frameHeight)
         {
+            if (destination.Length < (long)width * height * 3 / 2)
+            {
+                (frameWidth, frameHeight) = (0, 0);
+                return false;
+            }
+            fixed (byte* to = destination)
+                return CopyNV12(sample, to, (int)width, width, height, out frameWidth, out frameHeight);
+        }
+
+        /// <summary>
+        /// Copies the sample's NV12 picture as the other overload does, into rows <paramref name="pitch"/> bytes apart: the luma
+        /// rows at <paramref name="destination"/>, the chroma rows at <c>destination + pitch * height</c> - a texture's as it is
+        /// mapped.
+        /// </summary>
+        public static bool CopyNV12(IntPtr sample, byte* destination, int pitch, uint width, uint height, out int frameWidth, out int frameHeight)
+        {
             (frameWidth, frameHeight) = Size(sample);
             IntPtr buffer = Gst.gst_sample_get_buffer(sample);
             if (buffer == IntPtr.Zero || frameWidth == 0 || frameHeight == 0)
@@ -60,13 +76,13 @@ namespace SharpMediaFoundationInterop.Utils
                 {
                     int rows = Math.Min(plane == 0 ? frameHeight : (frameHeight + 1) / 2, (int)(plane == 0 ? height : height / 2));
                     int rowBytes = Math.Min(plane == 0 ? frameWidth : (frameWidth + 1) / 2 * 2, (int)width);
-                    var target = destination.Slice(plane == 0 ? 0 : (int)(width * height));
+                    byte* target = destination + (plane == 0 ? 0 : (long)pitch * height);
                     for (int row = 0; row < rows; row++)
                     {
                         long from = offsets[plane] + (long)row * strides[plane];
                         if (from + rowBytes > (long)info.Size)
                             break;
-                        new ReadOnlySpan<byte>(info.Data + from, rowBytes).CopyTo(target.Slice(row * (int)width, rowBytes));
+                        Buffer.MemoryCopy(info.Data + from, target + (long)row * pitch, rowBytes, rowBytes);
                     }
                 }
                 return true;

@@ -10,8 +10,10 @@ namespace SharpMediaFoundationInterop.Codecs
     public interface IGpuVideoTransform : IMediaVideoTransform
     {
         /// <summary>
-        /// The device to decode on, given before <see cref="IMediaTransform.Initialize"/>: on Windows an <c>ID3D11Device</c>
-        /// pointer, of a device made for video and protected for more than one thread at a time. The transform takes a
+        /// The device to decode on, given before <see cref="IMediaTransform.Initialize"/>: an <c>ID3D11Device</c> pointer, of a
+        /// device made for video and protected for more than one thread at a time - on Windows, Windows' own; elsewhere, of the
+        /// Direct3D the app is given over the system's graphics. A decoder whose frames are of the CPU's memory writes them
+        /// into staging textures of it, handed out as frames on the GPU. The transform takes a
         /// reference of its own while it uses it; zero, the default, decodes into the CPU's memory. See
         /// <see cref="UsesDevice"/>.
         /// </summary>

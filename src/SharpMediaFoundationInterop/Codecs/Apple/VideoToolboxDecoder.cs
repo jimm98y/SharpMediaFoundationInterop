@@ -29,7 +29,7 @@ namespace SharpMediaFoundationInterop.Codecs
     /// </summary>
     [SupportedOSPlatform("macos11.0")]
     [SupportedOSPlatform("ios14.0")]
-    internal sealed unsafe class VideoToolboxDecoder : IMediaVideoTransform
+    internal sealed unsafe class VideoToolboxDecoder : IGpuVideoTransform
     {
         /// <summary>
         /// The multiple the frames' width and height are rounded up to: 2, for NV12's chroma, whatever the codec - the
@@ -202,6 +202,125 @@ namespace SharpMediaFoundationInterop.Codecs
         }
 
         public bool ProcessOutput(ref byte[] buffer, out uint length) => ProcessOutput(ref buffer, out length, out _);
+
+        #region On a device
+
+        private IntPtr _gpuDevice;
+        private bool _surfacesRefused;
+
+        /// <summary>
+        /// A device the frames are opened on, as textures, rather than copied through the CPU: an <c>ID3D11Device</c>
+        /// pointer, of a device that opens an IOSurface - the decoder's frame - as a shared resource. VideoToolbox decodes
+        /// as ever; a device that cannot open its frames has them copied into the CPU's memory after all.
+        /// </summary>
+        public IntPtr GpuDevice
+        {
+            get => _gpuDevice;
+            set
+            {
+                if (value != IntPtr.Zero)
+                    Marshal.AddRef(value);
+                if (_gpuDevice != IntPtr.Zero)
+                    Marshal.Release(_gpuDevice);
+                _gpuDevice = value;
+                _staging?.Dispose();
+                _staging = null;
+                _surfacesRefused = false;
+            }
+        }
+
+        public bool UsesDevice => _gpuDevice != IntPtr.Zero;
+
+        public bool ProvidesSamples => _gpuDevice != IntPtr.Zero;
+
+        /// <summary>
+        /// The next frame out, as <see cref="ProcessOutput(ref byte[], out uint, out long)"/> takes it: the decoder's own,
+        /// opened as a texture of the <see cref="GpuDevice"/> where it can be, in the CPU's memory otherwise.
+        /// </summary>
+        public bool ProcessOutput(out DecodedFrame frame, out long timestamp)
+        {
+            ThrowIfNotInitialized();
+            frame = null;
+            timestamp = 0;
+            IntPtr pixelBuffer;
+            lock (_outputLock)
+            {
+                if (_frames.Count == 0 || (!_draining && _frames.Count <= _reorderDepth))
+                    return false;
+                (timestamp, pixelBuffer) = _frames[0];
+                _frames.RemoveAt(0);
+            }
+            IntPtr texture = OpenOnDevice(pixelBuffer);
+            if (texture == IntPtr.Zero && _gpuDevice != IntPtr.Zero && WriteToStaging(pixelBuffer, out frame))
+            {
+                CFRelease(pixelBuffer);
+                return true;
+            }
+            frame = new VideoToolboxFrame(this, pixelBuffer, texture);
+            return true;
+        }
+
+        private StagingFrames _staging;
+
+        /// <summary>
+        /// Of a device that opens no IOSurface (one not of Metal): the frame copied into a staging texture of it, handed out
+        /// as a frame on the GPU. False where the device has none free.
+        /// </summary>
+        private bool WriteToStaging(IntPtr pixelBuffer, out DecodedFrame frame)
+        {
+            frame = null;
+            _staging ??= new StagingFrames(_gpuDevice, Width, Height);
+            int slot = _staging.Begin(out byte* data, out int pitch);
+            if (slot < 0)
+                return false;
+            bool copied = false;
+            try
+            {
+                copied = PixelBuffers.CopyNV12(pixelBuffer, data, pitch, Width, Height, out _, out _);
+            }
+            finally
+            {
+                if (copied)
+                    frame = _staging.End(slot);
+                else
+                    _staging.Cancel(slot);
+            }
+            return copied;
+        }
+
+        private static readonly Guid ID3D11Texture2D = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+
+        /// <summary>The frame's IOSurface opened on the device - ID3D11Device::OpenSharedResource - or zero where it is not.</summary>
+        private IntPtr OpenOnDevice(IntPtr pixelBuffer)
+        {
+            IntPtr surface = CVPixelBufferGetIOSurface(pixelBuffer);
+            if (_gpuDevice == IntPtr.Zero || _surfacesRefused || surface == IntPtr.Zero)
+                return IntPtr.Zero;
+            const int OpenSharedResource = 28;
+            var open = (delegate* unmanaged<IntPtr, IntPtr, Guid*, IntPtr*, int>)(*(IntPtr**)_gpuDevice)[OpenSharedResource];
+            Guid iid = ID3D11Texture2D;
+            IntPtr texture = IntPtr.Zero;
+            int hr = open(_gpuDevice, surface, &iid, &texture);
+            if (hr >= 0 && texture != IntPtr.Zero)
+                return texture;
+            _surfacesRefused = true;
+            if (Log.InfoEnabled)
+                Log.Info($"The device opens no IOSurface (0x{hr:x8}): VideoToolbox's frames are copied into the CPU's memory");
+            return IntPtr.Zero;
+        }
+
+        /// <summary>A frame of the decoder's into <paramref name="buffer"/>, as <see cref="ProcessOutput(ref byte[], out uint, out long)"/> copies it.</summary>
+        internal bool CopyFrame(IntPtr pixelBuffer, byte[] buffer, out uint length)
+        {
+            length = 0;
+            if (buffer.Length < OutputSize)
+                return false;
+            CopyNV12(pixelBuffer, buffer);
+            length = OutputSize;
+            return true;
+        }
+
+        #endregion
 
         /// <summary>
         /// The next frame out, in the order the frames are shown, and its time: the time of the input it came of. The
@@ -537,7 +656,11 @@ namespace SharpMediaFoundationInterop.Codecs
                 if (status != 0)
                     throw new InvalidOperationException($"No sample buffer of the sample: {FourCCString(status)}");
 
-                status = VTDecompressionSessionDecodeFrame(_session, sampleBuffer, _lowLatency ? 0 : kVTDecodeFrame_EnableTemporalProcessing, IntPtr.Zero, out _);
+                // Asynchronously, but where each frame is wanted as soon as it can be: the call returns as the frame is on its
+                // way, and the decoder works on the next ones meanwhile - OnFrame takes each as it is done. Decoded one at a
+                // time, a frame of 8K took about as long as it is shown for, often longer, and frames were dropped to keep up.
+                status = VTDecompressionSessionDecodeFrame(_session, sampleBuffer,
+                    _lowLatency ? 0 : kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_EnableTemporalProcessing, IntPtr.Zero, out _);
                 if (status != 0 && Log.WarnEnabled)
                     Log.Warn($"VideoToolbox could not decode a {_codec} sample: {FourCCString(status)}");
             }
@@ -631,6 +754,7 @@ namespace SharpMediaFoundationInterop.Codecs
             _disposed = true;
             DestroySession();
             ReleaseFrames();
+            GpuDevice = IntPtr.Zero;
             if (_self.IsAllocated)
                 _self.Free();
             GC.SuppressFinalize(this);

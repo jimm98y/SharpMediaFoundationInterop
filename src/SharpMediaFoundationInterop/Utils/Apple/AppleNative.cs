@@ -308,6 +308,10 @@ namespace SharpMediaFoundationInterop.Utils
         [DllImport(CoreVideoLib)]
         public static extern uint CVPixelBufferGetPixelFormatType(IntPtr pixelBuffer);
 
+        /// <summary>The IOSurface the pixel buffer is of, not retained; zero where it is of none.</summary>
+        [DllImport(CoreVideoLib)]
+        public static extern IntPtr CVPixelBufferGetIOSurface(IntPtr pixelBuffer);
+
         [DllImport(CoreVideoLib)]
         public static extern nuint CVPixelBufferGetWidth(IntPtr pixelBuffer);
 
@@ -336,6 +340,7 @@ namespace SharpMediaFoundationInterop.Utils
 
         #region VideoToolbox
 
+        public const uint kVTDecodeFrame_EnableAsynchronousDecompression = 1 << 0;
         public const uint kVTDecodeFrame_EnableTemporalProcessing = 1 << 3;
         public const uint kVTDecodeInfo_FrameDropped = 1 << 1;
 

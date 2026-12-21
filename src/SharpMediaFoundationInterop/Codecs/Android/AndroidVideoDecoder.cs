@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,9 +18,14 @@ namespace SharpMediaFoundationInterop.Codecs
     /// rendered into an AImageReader, whose images say the layout of their planes, which a decoder's own buffers do not.
     /// The decoder is made as the configuration it needs comes in band - the parameter sets of H.264 and H.265, the headers
     /// before the first MPEG-4 picture; what comes before that is dropped.
+    /// <para>
+    /// Given a device (<see cref="GpuDevice"/>), each frame is copied out of MediaCodec's buffer or image straight into a
+    /// staging texture of the device, and handed out as a frame on the GPU (<see cref="StagingFrames"/>): copied once on the
+    /// CPU, where the caller's buffer had it copied again on its way to the GPU.
+    /// </para>
     /// </summary>
     [SupportedOSPlatform("android26.0")]
-    internal sealed unsafe class AndroidVideoDecoder : IMediaVideoTransform
+    internal sealed unsafe class AndroidVideoDecoder : IGpuVideoTransform
     {
         public const uint ResMultiple = 2;
 
@@ -29,8 +35,11 @@ namespace SharpMediaFoundationInterop.Codecs
         private readonly VideoCodec _codec;
         private readonly VideoDecoderOptions _options;
         private readonly AccessUnitAssembler _units;
-        /// <summary>The frames decoded, in order of their times; of frames of one time, as they were decoded.</summary>
-        private readonly List<(byte[] Frame, long Time)> _frames = new List<(byte[], long)>();
+        /// <summary>
+        /// The frames decoded, in order of their times; of frames of one time, as they were decoded. Each in an array of the
+        /// CPU's memory, or, given a device, in a staging texture of it (Staged).
+        /// </summary>
+        private readonly List<(byte[] Frame, DecodedFrame Staged, long Time)> _frames = new List<(byte[], DecodedFrame, long)>();
         /// <summary>
         /// The frames held back before the earliest is handed out: of MPEG-2 and MPEG-4 Part 2, one - the anchor a B-picture
         /// comes before - as a decoder of them may hand frames out in the order they are decoded; of the rest, none.
@@ -359,54 +368,79 @@ namespace SharpMediaFoundationInterop.Codecs
                 : chromaAt + (long)stride * ((_cropTop + height + 1) / 2);
             if ((long)(_cropTop + height - 1) * stride + _cropLeft + width > size || chromaEnd > size)
                 return;
+            long time = (long)info.PresentationTimeUs * 10;
+            int slot = BeginStaging(out byte* staged, out int stagedPitch);
+            if (slot >= 0)
+            {
+                try
+                {
+                    CopyFromBuffer(data, staged, stagedPitch, stride, slice, chromaAt, planar);
+                }
+                catch
+                {
+                    _staging.Cancel(slot);
+                    throw;
+                }
+                Insert(null, _staging.End(slot), time);
+                return;
+            }
             byte[] nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
             while (nv12.Length < OutputSize)
                 nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
+            fixed (byte* to = nv12)
+                CopyFromBuffer(data, to, width, stride, slice, chromaAt, planar);
+            Insert(nv12, null, time);
+        }
+
+        /// <summary>
+        /// A frame of the decoder's own buffer copied as NV12 into rows <paramref name="pitch"/> bytes apart: the luma rows at
+        /// <paramref name="to"/>, the chroma rows after <see cref="Height"/> of them.
+        /// </summary>
+        private void CopyFromBuffer(byte* data, byte* to, int pitch, int stride, int slice, long chromaAt, bool planar)
+        {
+            int width = (int)Width, height = (int)Height;
             int cropTop = _cropTop, cropLeft = _cropLeft;
+            byte* chromaTo = to + (long)pitch * height;
             if (!planar)
             {
                 // a frame of 8K is 50 MB: its rows copied in bands, on as many cores, one core's copy held the video to
                 // 16 frames a second
-                nint source = (nint)data;
+                nint source = (nint)data, target = (nint)to;
                 int bands = Math.Clamp(Environment.ProcessorCount, 1, 6);
                 int lumaRows = (height + bands - 1) / bands, chromaRows = (height / 2 + bands - 1) / bands;
                 Parallel.For(0, bands, band =>
                 {
-                    byte* from = (byte*)source;
-                    fixed (byte* to = nv12)
-                    {
-                        for (int row = band * lumaRows, end = Math.Min(height, row + lumaRows); row < end; row++)
-                            Buffer.MemoryCopy(from + (long)(cropTop + row) * stride + cropLeft, to + (long)row * width, width, width);
-                        byte* chromaTo = to + (long)width * height;
-                        for (int row = band * chromaRows, end = Math.Min(height / 2, row + chromaRows); row < end; row++)
-                            Buffer.MemoryCopy(from + chromaAt + (long)(cropTop / 2 + row) * stride + (cropLeft & ~1), chromaTo + (long)row * width, width, width);
-                    }
+                    byte* from = (byte*)source, into = (byte*)target;
+                    for (int row = band * lumaRows, end = Math.Min(height, row + lumaRows); row < end; row++)
+                        Buffer.MemoryCopy(from + (long)(cropTop + row) * stride + cropLeft, into + (long)row * pitch, width, width);
+                    byte* chromaInto = into + (long)pitch * height;
+                    for (int row = band * chromaRows, end = Math.Min(height / 2, row + chromaRows); row < end; row++)
+                        Buffer.MemoryCopy(from + chromaAt + (long)(cropTop / 2 + row) * stride + (cropLeft & ~1), chromaInto + (long)row * pitch, width, width);
                 });
+                return;
             }
-            else
+            for (int row = 0; row < height; row++)
+                Buffer.MemoryCopy(data + (long)(cropTop + row) * stride + cropLeft, to + (long)row * pitch, width, width);
+            for (int row = 0; row < height / 2; row++)
             {
-                for (int row = 0; row < height; row++)
-                    new ReadOnlySpan<byte>(data + (long)(_cropTop + row) * stride + _cropLeft, width).CopyTo(nv12.AsSpan(row * width, width));
-            }
-            var chroma = nv12.AsSpan(width * height);
-            for (int row = 0; planar && row < height / 2; row++)
-            {
-                var target = chroma.Slice(row * width, width);
+                byte* target = chromaTo + (long)row * pitch;
+                byte* u = data + chromaAt + (long)(cropTop / 2 + row) * (stride / 2) + cropLeft / 2;
+                byte* v = u + (long)(stride / 2) * ((slice + 1) / 2);
+                for (int column = 0; column < width / 2; column++)
                 {
-                    byte* u = data + chromaAt + (long)(_cropTop / 2 + row) * (stride / 2) + _cropLeft / 2;
-                    byte* v = u + (long)(stride / 2) * ((slice + 1) / 2);
-                    for (int column = 0; column < width / 2; column++)
-                    {
-                        target[column * 2] = u[column];
-                        target[column * 2 + 1] = v[column];
-                    }
+                    target[column * 2] = u[column];
+                    target[column * 2 + 1] = v[column];
                 }
             }
-            long time = (long)info.PresentationTimeUs * 10;
+        }
+
+        /// <summary>A frame inserted after every frame of a time no later than its own.</summary>
+        private void Insert(byte[] frame, DecodedFrame staged, long time)
+        {
             int at = _frames.Count;
             while (at > 0 && _frames[at - 1].Time > time)
                 at--;
-            _frames.Insert(at, (nv12, time));
+            _frames.Insert(at, (frame, staged, time));
         }
 
         /// <summary>Takes the images rendered and not yet read, waiting for each up to the time given.</summary>
@@ -425,22 +459,30 @@ namespace SharpMediaFoundationInterop.Codecs
                 _rendered--;
                 try
                 {
-                    byte[] nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
                     AImage_getTimestamp(image, out long ns);
-                    bool copied = CopyNV12(image, nv12, Width, Height, out _, out _);
-                    if (copied)
+                    long time = ns / 100;
+                    int slot = BeginStaging(out byte* staged, out int stagedPitch);
+                    if (slot >= 0)
                     {
-                        // after every frame of a time no later than its own
-                        long time = ns / 100;
-                        int at = _frames.Count;
-                        while (at > 0 && _frames[at - 1].Time > time)
-                            at--;
-                        _frames.Insert(at, (nv12, time));
+                        bool written = false;
+                        try
+                        {
+                            written = CopyNV12(image, staged, stagedPitch, Width, Height, out _, out _);
+                        }
+                        finally
+                        {
+                            if (written)
+                                Insert(null, _staging.End(slot), time);
+                            else
+                                _staging.Cancel(slot);
+                        }
+                        continue;
                     }
+                    byte[] nv12 = _pool.Count > 0 ? _pool.Pop() : new byte[OutputSize];
+                    if (CopyNV12(image, nv12, Width, Height, out _, out _))
+                        Insert(nv12, null, time);
                     else
-                    {
                         _pool.Push(nv12);
-                    }
                 }
                 finally
                 {
@@ -460,20 +502,15 @@ namespace SharpMediaFoundationInterop.Codecs
             ThrowIfNotInitialized();
             length = 0;
             timestamp = 0;
-            Pump();
-            if (_draining)
+            (byte[] Frame, DecodedFrame Staged, long Time) frame;
+            // (a frame in a staging texture, of a caller that gave a device and asks for its buffer after all, is left out)
+            do
             {
-                long start = Stopwatch.GetTimestamp();
-                while (_frames.Count == 0 && (!_ended || _rendered > 0) && Stopwatch.GetElapsedTime(start).TotalMilliseconds < 10000)
-                {
-                    Thread.Sleep(2);
-                    Pump();
-                }
+                if (!TakeFrame(out frame))
+                    return false;
+                frame.Staged?.Dispose();
             }
-            if (_frames.Count == 0 || (_frames.Count <= _reorderDepth && !_draining))
-                return false;
-            var frame = _frames[0];
-            _frames.RemoveAt(0);
+            while (frame.Frame == null);
             if (buffer == null || buffer.Length == frame.Frame.Length)
             {
                 // the frame's own array handed out, the caller's kept for a later frame: megabytes not copied
@@ -492,6 +529,120 @@ namespace SharpMediaFoundationInterop.Codecs
             timestamp = frame.Time;
             return true;
         }
+
+        /// <summary>
+        /// The next frame decoded, of the order they are shown, out of the list. While draining it waits for one, up to the
+        /// stream's end; otherwise it takes only what is there.
+        /// </summary>
+        private bool TakeFrame(out (byte[] Frame, DecodedFrame Staged, long Time) frame)
+        {
+            frame = default;
+            Pump();
+            if (_draining)
+            {
+                long start = Stopwatch.GetTimestamp();
+                while (_frames.Count == 0 && (!_ended || _rendered > 0) && Stopwatch.GetElapsedTime(start).TotalMilliseconds < 10000)
+                {
+                    Thread.Sleep(2);
+                    Pump();
+                }
+            }
+            if (_frames.Count == 0 || (_frames.Count <= _reorderDepth && !_draining))
+                return false;
+            frame = _frames[0];
+            _frames.RemoveAt(0);
+            return true;
+        }
+
+        #region On a device
+
+        private IntPtr _gpuDevice;
+        private StagingFrames _staging;
+
+        /// <summary>
+        /// A device the frames are written into, as staging textures - an <c>ID3D11Device</c> pointer, of a device that makes
+        /// NV12 staging textures and maps them for writing - rather than into arrays of the CPU's memory. MediaCodec decodes
+        /// as ever.
+        /// </summary>
+        public IntPtr GpuDevice
+        {
+            get => _gpuDevice;
+            set
+            {
+                if (value != IntPtr.Zero)
+                    Marshal.AddRef(value);
+                if (_gpuDevice != IntPtr.Zero)
+                    Marshal.Release(_gpuDevice);
+                _gpuDevice = value;
+                _staging?.Dispose();
+                _staging = null;
+            }
+        }
+
+        public bool UsesDevice => _gpuDevice != IntPtr.Zero;
+
+        public bool ProvidesSamples => _gpuDevice != IntPtr.Zero;
+
+        /// <summary>
+        /// The next frame out, as <see cref="ProcessOutput(ref byte[], out uint, out long)"/> takes it: in a staging texture of
+        /// the <see cref="GpuDevice"/>, or where none was free, in an array of the CPU's memory.
+        /// </summary>
+        public bool ProcessOutput(out DecodedFrame frame, out long timestamp)
+        {
+            ThrowIfNotInitialized();
+            frame = null;
+            timestamp = 0;
+            if (!TakeFrame(out var taken))
+                return false;
+            frame = taken.Staged ?? new ArrayFrame(this, taken.Frame);
+            timestamp = taken.Time;
+            return true;
+        }
+
+        /// <summary>A free staging texture of the device, mapped for writing a frame into; -1 where there is none.</summary>
+        private int BeginStaging(out byte* data, out int pitch)
+        {
+            data = null;
+            pitch = 0;
+            if (_gpuDevice == IntPtr.Zero)
+                return -1;
+            _staging ??= new StagingFrames(_gpuDevice, Width, Height);
+            return _staging.Begin(out data, out pitch);
+        }
+
+        /// <summary>A frame in an array of the CPU's memory, copied into the caller's buffer.</summary>
+        private sealed class ArrayFrame : DecodedFrame
+        {
+            private readonly AndroidVideoDecoder _decoder;
+            private byte[] _frame;
+
+            public ArrayFrame(AndroidVideoDecoder decoder, byte[] frame)
+            {
+                _decoder = decoder;
+                _frame = frame;
+            }
+
+            public override bool IsOnGpu => false;
+
+            public override IntPtr Texture => IntPtr.Zero;
+
+            public override int TextureIndex => 0;
+
+            private protected override bool CopyToCore(byte[] buffer, out uint length)
+            {
+                length = 0;
+                if (_frame == null || buffer.Length < _decoder.OutputSize)
+                    return false;
+                Buffer.BlockCopy(_frame, 0, buffer, 0, (int)_decoder.OutputSize);
+                length = _decoder.OutputSize;
+                return true;
+            }
+
+            // (not given back to the decoder's arrays, which are its thread's alone)
+            private protected override void Release(bool disposing) => _frame = null;
+        }
+
+        #endregion
 
         public bool Drain()
         {
@@ -533,8 +684,17 @@ namespace SharpMediaFoundationInterop.Codecs
             if (_codecHandle != IntPtr.Zero)
                 AMediaCodec_flush(_codecHandle);
             DropImages();
+            DropFrames();
+        }
+
+        private void DropFrames()
+        {
             foreach (var frame in _frames)
-                _pool.Push(frame.Frame);
+            {
+                if (frame.Frame != null)
+                    _pool.Push(frame.Frame);
+                frame.Staged?.Dispose();
+            }
             _frames.Clear();
         }
 
@@ -569,6 +729,8 @@ namespace SharpMediaFoundationInterop.Codecs
                 AImageReader_delete(_reader);
                 _reader = IntPtr.Zero;
             }
+            DropFrames();
+            GpuDevice = IntPtr.Zero;
         }
     }
 }

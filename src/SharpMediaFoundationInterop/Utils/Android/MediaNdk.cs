@@ -125,6 +125,19 @@ namespace SharpMediaFoundationInterop.Utils
         public static bool CopyNV12(IntPtr image, Span<byte> destination, uint width, uint height, out int frameWidth, out int frameHeight)
         {
             frameWidth = frameHeight = 0;
+            if (destination.Length < (long)width * height * 3 / 2)
+                return false;
+            fixed (byte* to = destination)
+                return CopyNV12(image, to, (int)width, width, height, out frameWidth, out frameHeight);
+        }
+
+        /// <summary>
+        /// Copies the image as the other overload does, into rows <paramref name="pitch"/> bytes apart: the luma rows at
+        /// <paramref name="destination"/>, the chroma rows at <c>destination + pitch * height</c> - a texture's as it is mapped.
+        /// </summary>
+        public static bool CopyNV12(IntPtr image, byte* destination, int pitch, uint width, uint height, out int frameWidth, out int frameHeight)
+        {
+            frameWidth = frameHeight = 0;
             if (AImage_getCropRect(image, out var crop) != AMEDIA_OK)
             {
                 AImage_getWidth(image, out int w);
@@ -150,20 +163,20 @@ namespace SharpMediaFoundationInterop.Utils
             for (int row = 0; row < rows; row++)
             {
                 byte* from = y + (long)(crop.Top + row) * yStride + crop.Left;
-                new ReadOnlySpan<byte>(from, columns).CopyTo(destination.Slice(row * (int)width, columns));
+                Buffer.MemoryCopy(from, destination + (long)row * pitch, columns, columns);
             }
 
-            var chroma = destination.Slice((int)(width * height));
+            byte* chroma = destination + (long)pitch * height;
             int chromaRows = Math.Min((frameHeight + 1) / 2, (int)height / 2);
             int chromaColumns = Math.Min((frameWidth + 1) / 2, (int)width / 2);
             for (int row = 0; row < chromaRows; row++)
             {
                 long offset = (long)(crop.Top / 2 + row) * uvStride + (long)(crop.Left / 2) * uvPixel;
-                var target = chroma.Slice(row * (int)width, chromaColumns * 2);
+                byte* target = chroma + (long)row * pitch;
                 if (uvPixel == 2 && v == u + 1)
                 {
                     // already interleaved, NV12's own order
-                    new ReadOnlySpan<byte>(u + offset, chromaColumns * 2).CopyTo(target);
+                    Buffer.MemoryCopy(u + offset, target, chromaColumns * 2, chromaColumns * 2);
                 }
                 else
                 {
